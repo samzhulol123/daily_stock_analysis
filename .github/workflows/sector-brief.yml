@@ -32,18 +32,19 @@ jobs:
     env:
       PYTHONIOENCODING: utf-8
       LLM_PROVIDER: ${{ vars.LLM_PROVIDER || 'qwen' }}
-      LLM_MODEL: ${{ vars.LLM_MODEL || vars.LLM_DASHSCOPE_MODELS }}
-      LLM_BASE_URL: ${{ vars.LLM_BASE_URL || vars.LLM_DASHSCOPE_BASE_URL }}
+      LLM_MODEL: ${{ vars.LLM_MODEL || vars.LLM_DASHSCOPE_MODELS || secrets.LLM_DASHSCOPE_MODELS }}
+      LLM_BASE_URL: ${{ vars.LLM_BASE_URL || vars.LLM_DASHSCOPE_BASE_URL || secrets.LLM_DASHSCOPE_BASE_URL }}
       # Reuse the secrets already configured for the DSA workflow; fall back to plain names.
       DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY || secrets.LLM_DASHSCOPE_API_KEY }}
-      LLM_CHANNELS: ${{ vars.LLM_CHANNELS }}
+      LLM_CHANNELS: ${{ vars.LLM_CHANNELS || secrets.LLM_CHANNELS }}
       LLM_DASHSCOPE_API_KEY: ${{ secrets.LLM_DASHSCOPE_API_KEY }}
-      LLM_DASHSCOPE_MODELS: ${{ vars.LLM_DASHSCOPE_MODELS }}
-      LLM_DASHSCOPE_BASE_URL: ${{ vars.LLM_DASHSCOPE_BASE_URL }}
+      LLM_DASHSCOPE_MODELS: ${{ vars.LLM_DASHSCOPE_MODELS || secrets.LLM_DASHSCOPE_MODELS }}
+      LLM_DASHSCOPE_BASE_URL: ${{ vars.LLM_DASHSCOPE_BASE_URL || secrets.LLM_DASHSCOPE_BASE_URL }}
       DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
       EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
-      EMAIL_RECEIVERS: ${{ secrets.EMAIL_RECEIVERS }}
+      # 收件邮箱默认发到你的 QQ（自己发给自己）；想改成别的邮箱，在仓库 Variables 里加 BRIEF_EMAIL_RECEIVERS
+      EMAIL_RECEIVERS: ${{ vars.BRIEF_EMAIL_RECEIVERS || '1589515335@qq.com' }}
       POLICY_MAX_AGE_DAYS: '21'
       NEWS_HOURS: '24'
     steps:
