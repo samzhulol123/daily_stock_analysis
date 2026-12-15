@@ -51,6 +51,10 @@ def load() -> dict:
             or file_cfg.get("base_url")
             or "https://dashscope.aliyuncs.com/compatible-mode/v1"
         )
+        # sk-sp- keys belong to Qianwen Token Plan and must use its dedicated endpoint.
+        # Override a stale DashScope base_url left over from the DSA setup.
+        if api_key.startswith("sk-sp-") and "token-plan" not in base:
+            base = "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
         model = (
             env.get("LLM_MODEL")
             or (env.get("LLM_DASHSCOPE_MODELS") or "").split(",")[0].strip()

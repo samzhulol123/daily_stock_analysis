@@ -353,7 +353,15 @@ def template_report(ctx: dict) -> str:
                 seg = "；".join(f"{r['name']} {r['price']:g}（{r['pct']:+.2f}%）" for r in rows)
                 lines.append(f"- {label}：{seg}")
         if gm.get("unavailable"):
-            lines.append("- 未覆盖：" + "；".join(f"{u['name']}（{u['note']}）" for u in gm["unavailable"]))
+            parts = []
+            for u in gm["unavailable"]:
+                if isinstance(u, dict):
+                    parts.append(f"{u.get('name', '')}（{u.get('note', '')}）")
+                elif isinstance(u, (list, tuple)) and len(u) >= 2:
+                    parts.append(f"{u[0]}（{u[1]}）")
+                else:
+                    parts.append(str(u))
+            lines.append("- 未覆盖：" + "；".join(parts))
         lines.append("")
 
     if ctx.get("indices"):
