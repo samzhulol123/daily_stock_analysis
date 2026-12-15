@@ -486,8 +486,9 @@ def fetch_global_markets() -> dict:
     # Semiconductor index via Sina daily history (free, no key).
     try:
         import akshare as ak
+        us_daily = getattr(ak, "index_us_stock_sina", None) or getattr(ak, "index_us_daily_sina", None)
         for name, symbol, unit in GLOBAL_SINA_DAILY:
-            df = ak.index_us_stock_sina(symbol=symbol)
+            df = us_daily(symbol=symbol)
             if df is not None and len(df) >= 2:
                 last = df.iloc[-1]
                 prev = df.iloc[-2]
@@ -503,13 +504,22 @@ def fetch_global_markets() -> dict:
     # US/CN treasury yields via akshare (daily close; US row is usually one day behind at 08:00 CST).
     try:
         import akshare as ak  # lazy import; only needed for the bond block
-        df = ak.bond_zh_us_rate(start_date=(datetime.now(CST) - timedelta(days=40)).strftime("%Y%m%d"))
+        bond_fn = getattr(ak, "bond_zh_us_yield_em", None) or getattr(ak, "bond_zh_us_rate", None)
+        if bond_fn is None:
+            raise AttributeError("akshare has neither bond_zh_us_yield_em nor bond_zh_us_rate")
+        df = bond_fn(start_date=(datetime.now(CST) - timedelta(days=40)).strftime("%Y%m%d"))
         if df is not None and len(df):
             df = df.dropna(subset=["日期"])
             row = df.iloc[-1].to_dict()
             # US yields are often blank on the latest row (published a day later), so take the
             # last non-null value and its previous non-null value per series.
             def pair(column: str):
+                if column not in df.columns:
+                    alt = column.replace("收益率", "")
+                    if alt in df.columns:
+                        column = alt
+                    else:
+                        return None, None, None
                 series = df[column].dropna().tolist()
                 if not series:
                     return None, None, None
