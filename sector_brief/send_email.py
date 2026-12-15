@@ -133,12 +133,36 @@ def _pill(label: str) -> str:
     )
 
 
+_UP_WORDS = ("上扬", "走高", "走强", "回升", "反弹", "上涨", "涨", "升", "增")
+_DOWN_WORDS = ("下滑", "回落", "走低", "走弱", "下探", "收窄", "下跌", "跌", "降", "减")
+
+
 def _dir_span(text: str) -> str:
-    """Color numeric pct fragments red/green inside a data line."""
+    """Color signed/verbal change numbers only (red=up, green=down).
+
+    A bare number such as "4.86%" or "10Y 4.86%" is a level, not a direction,
+    so it stays uncolored. Only "+x%", "-x%", "涨x%", "跌x%" get a color.
+    """
     def repl(m: re.Match) -> str:
-        s = m.group(0)
-        return f'<span style="color:{UP};font-weight:700">{s}</span>' if not s.startswith("-") else f'<span style="color:{DOWN};font-weight:700">{s}</span>'
-    return re.sub(r"[+−-]?\d+(?:\.\d+)?%", repl, text)
+        sign = m.group(1) or ""
+        word = m.group(2) or ""
+        if sign in ("+", "＋"):
+            return f'<span style="color:{UP};font-weight:700">{m.group(0)}</span>'
+        if sign in ("-", "−", "–", "—"):
+            return f'<span style="color:{DOWN};font-weight:700">{m.group(0)}</span>'
+        if word:
+            if any(word.endswith(w) for w in _DOWN_WORDS):
+                return f'<span style="color:{DOWN};font-weight:700">{m.group(0)}</span>'
+            if any(word.endswith(w) for w in _UP_WORDS):
+                return f'<span style="color:{UP};font-weight:700">{m.group(0)}</span>'
+        return m.group(0)
+
+    up_alt = "|".join(sorted(_UP_WORDS, key=len, reverse=True))
+    down_alt = "|".join(sorted(_DOWN_WORDS, key=len, reverse=True))
+    pat = re.compile(
+        r"([+＋]|[-−–—])?\s*((?:" + up_alt + r"|" + down_alt + r"))?\s*(\d+(?:\.\d+)?%)"
+    )
+    return pat.sub(repl, text)
 
 
 class Brief:
