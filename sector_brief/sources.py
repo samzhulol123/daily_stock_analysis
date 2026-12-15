@@ -438,23 +438,35 @@ def fetch_asia_peers() -> list[dict]:
 
 
 def fetch_dollar_and_cnh() -> dict:
-    """Dollar index (UDI) and offshore yuan (USD/CNH) from Eastmoney global list."""
+    """Dollar index (UDI) and offshore yuan (USD/CNH) from Eastmoney; fall back to Sina fx."""
+    out: dict = {}
     try:
         q = urllib.parse.urlencode({
             "fltt": "2", "secids": "100.UDI,100.USDCNH", "fields": "f2,f3,f4,f12,f14",
         })
         data = get_json("https://push2.eastmoney.com/api/qt/ulist.np/get?" + q,
                         {"Referer": "https://quote.eastmoney.com/"})
-        out = {}
         for item in (data.get("data") or {}).get("diff") or []:
             code = item.get("f12")
             if code == "UDI":
                 out["dxy"] = {"price": item.get("f2"), "pct": item.get("f3")}
             elif code == "USDCNH":
                 out["usdcnh"] = {"price": item.get("f2"), "pct": item.get("f3")}
-        return out
-    except Exception as exc:  # noqa: BLE001
-        return {"error": str(exc)}
+        if out:
+            return out
+    except Exception:  # noqa: BLE001 - try the Sina fallback below
+        pass
+    # Fallback: Sina fx_susdcnh (offshore yuan). DXY has no stable free Sina symbol, so skip it.
+    try:
+        raw = http("https://hq.sinajs.cn/list=fx_susdcnh", {"Referer": "https://finance.sina.com.cn/"}).decode("gbk", "replace")
+        m = re.search(r'="([^"]*)"', raw)
+        if m and m.group(1):
+            p = m.group(1).split(",")
+            price = float(p[1]); prev = float(p[3])
+            out["usdcnh"] = {"price": round(price, 4), "pct": round((price / prev - 1) * 100, 3) if prev else None}
+    except Exception:  # noqa: BLE001
+        pass
+    return out if out else {"error": "dxy/usdcnh unavailable"}
 
 
 def fetch_global_markets() -> dict:
