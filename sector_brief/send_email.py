@@ -70,6 +70,20 @@ BOARD_NAMES = [
 ]
 
 
+def _sentiment_spans(html_text: str) -> str:
+    """Color '利好' red and '利空' green in 04 隔夜外盘 (and highlight the following board names)."""
+    # **利好** / **利空** markers may already be wrapped in <strong> by _inline; work on both forms.
+    html_text = re.sub(
+        r"<strong[^>]*>利好</strong>|利好",
+        f'<span style="display:inline-block;padding:0 5px;border-radius:3px;background:#fef2f2;color:{UP};font-weight:700">利好</span>',
+        html_text, count=3)
+    html_text = re.sub(
+        r"<strong[^>]*>利空</strong>|利空",
+        f'<span style="display:inline-block;padding:0 5px;border-radius:3px;background:#ecfdf5;color:{DOWN};font-weight:700">利空</span>',
+        html_text, count=3)
+    return html_text
+
+
 def _bold_boards(html_text: str) -> str:
     """Wrap plain board names in <strong>, but never inside an existing tag or <strong> span."""
     # A stray '**' means the model's bold pair was split across spans/bullets; drop the marker.
@@ -259,7 +273,7 @@ def _data_rows(items: list[str]) -> str:
         rows.append(
             '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="table-layout:fixed;border-bottom:1px solid #f1f5f9">'
             f'<tr><td width="96" valign="top" style="width:96px;padding:7px 8px 7px 0;font-size:12px;font-weight:700;color:#334155">{html.escape(label)}</td>'
-            f'<td valign="top" style="padding:7px 0;font-size:13px;line-height:1.6;color:{TEXT}">{_bold_boards(_dir_span(_inline(body)))}</td></tr></table>'
+            f'<td valign="top" style="padding:7px 0;font-size:13px;line-height:1.6;color:{TEXT}">{_sentiment_spans(_bold_boards(_dir_span(_inline(body))))}</td></tr></table>'
         )
     return "".join(rows)
 
@@ -284,12 +298,8 @@ def _bullets(items: list[str], color: str | None = None) -> str:
 
 
 def _policy_rows(items: list[str]) -> str:
-    """Policy items: bold conclusion first, compact evidence second (结论先行).
-
-    The model emits either:
-      - **【...】conclusion.**  /  依据：...            (two lines, one bullet)
-      - **【...】conclusion.**｜依据：...               (one line)
-    Group a '依据' line with the preceding conclusion line.
+    """Policy items with a clear two-level hierarchy:
+    a tinted header strip (conclusion, bold) and a lighter body block (evidence, small grey).
     """
     cleaned = [it for it in items if it and not it.startswith("近期无")]
     blocks: list[tuple[str, str]] = []
@@ -307,17 +317,28 @@ def _policy_rows(items: list[str]) -> str:
 
     rows = []
     for headline, evidence in blocks:
-        # Strip stray ** (model sometimes leaves one at line end) and force bold headline.
         head_text = headline.replace("**", "").strip()
+        ev_text = evidence.replace("**", "").strip()
+        # Drop a leading "依据：" because the body block already prints a 依据 label.
+        ev_text = re.sub(r"^(?:依据|证据)\s*[:：]?\s*", "", ev_text)
+        # Tone of the headline strip: 利好=red, 利空=green, otherwise amber (policy).
+        if "利好" in head_text:
+            hfg, hbg, hbd = UP, "#fef2f2", "#fecaca"
+        elif "利空" in head_text:
+            hfg, hbg, hbd = DOWN, "#ecfdf5", "#a7f3d0"
+        else:
+            hfg, hbg, hbd = "#92400e", "#fffbeb", "#fde68a"
         head_html = _inline(head_text)
-        if "<strong" not in head_html:
-            head_html = f'<strong style="color:#0f172a">{head_html}</strong>'
-        ev_html = _bold_boards(_dir_span(_inline(evidence.replace("**", "")))) if evidence else ""
+        head_html = re.sub(r"<strong[^>]*>(.*?)</strong>", r"\1", head_html)
+        ev_html = _bold_boards(_dir_span(_inline(ev_text))) if ev_text else ""
+        body_html = (
+            f'<div style="background:#ffffff;padding:8px 11px;font-size:12px;line-height:1.65;color:#64748b">'
+            f'<span style="font-weight:700;color:#94a3b8">依据</span>　{ev_html}</div>'
+        ) if ev_html else ""
         rows.append(
-            f'<div style="margin:7px 0;padding:9px 11px;background:#fffbeb;border-radius:8px;border-left:3px solid #d97706">'
-            f'<div style="font-size:13.5px;line-height:1.65;color:{TEXT}">{head_html}'
-            + (f'<div style="font-size:12.5px;line-height:1.6;color:#64748b;margin-top:3px">{ev_html}</div>' if ev_html else "")
-            + '</div></div>'
+            f'<div style="margin:8px 0;border:1px solid {hbd};border-radius:8px;overflow:hidden">'
+            f'<div style="background:{hbg};padding:8px 11px;font-size:13.5px;line-height:1.6;font-weight:700;color:{hfg}">{head_html}</div>'
+            f'{body_html}</div>'
         )
     return "".join(rows)
 
@@ -347,7 +368,7 @@ def build_html(markdown: str, date: str = "", board_date: str = "") -> str:
         clean = [l.lstrip("-* ").strip() for l in lines]
         if title in ("今日定调",):
             return out + _callout(" ".join(clean).replace("**", ""), label="今日定调")
-        if title == "三件大事":
+        if title in ("三件大事", "重要大事"):
             return out + _numbered(clean)
         if title == "昨日主线":
             return out + "".join(_mainline_card(l) for l in clean)

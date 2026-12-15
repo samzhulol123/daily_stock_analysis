@@ -459,6 +459,7 @@ def build(options: dict | None = None) -> dict:
     # Board names are bolded on purpose; only cap runaway bold usage (safety net).
     # Safety net only: prompt asks for bold board names + 3 key judgments (~10-15 spans).
     body = sanitize_stock_names(body.strip(), context)
+    body = llm.reorder_sections(body)
     body = llm.limit_bold(body, max_bold=40)
     report = body + "\n"
     save_prev_brief(title_date, body)
