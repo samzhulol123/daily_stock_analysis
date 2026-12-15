@@ -267,6 +267,73 @@ def _numbered(items: list[str], accent: str = ACCENT) -> str:
     return "".join(rows)
 
 
+def _mainline_debate(lines: list[str]) -> str:
+    """Render 03 昨日主线 as per-board bull/bear debate cards.
+
+    Input lines come from Brief.parse: each board starts with "__SUB__**板块名**（状态：…）"
+    followed by "- 数据：…", "- 多头：…", "- 空头：…", "- 交锋：…", "- 裁决：…".
+    Falls back to the single-line card format when the model did not use ### subheads.
+    """
+    if not any(l.startswith("__SUB__") for l in lines):
+        return "".join(_mainline_card(l) for l in lines)
+
+    cards = []
+    cur_title: str | None = None
+    cur_items: list[str] = []
+
+    def flush() -> None:
+        nonlocal cur_title, cur_items
+        if cur_title is None:
+            return
+        head_text = cur_title
+        pill = ""
+        m = re.search(r"[（(]([^）)]+)[）)]\s*$", head_text)
+        if m:
+            pill = _pill(m.group(1))
+            head_text = head_text[:m.start()].strip()
+        head_html = _inline(head_text.replace("**", "").strip())
+
+        rows = []
+        for it in cur_items:
+            label = ""
+            body = it
+            mm = re.match(r"^([^：:]{1,6})[：:]\s*(.*)$", it)
+            if mm:
+                label, body = mm.group(1), mm.group(2)
+            joined = f"{label}:{body}"
+            if "空头" in label:
+                fg, bg, bar = DOWN, "#f0fdf4", DOWN
+            elif "多头" in label:
+                fg, bg, bar = UP, "#fef2f2", UP
+            elif "裁决" in label:
+                fg, bg, bar = "#92400e", "#fffbeb", "#d97706"
+            else:
+                fg, bg, bar = "#334155", "#f8fafc", "#cbd5e1"
+            body_html = _bold_boards(_dir_span(_inline(body)))
+            rows.append(
+                f'<div style="margin:5px 0;padding:7px 10px;background:{bg};border-radius:6px;border-left:3px solid {bar}">'
+                f'<div style="font-size:13px;line-height:1.65;color:{TEXT}"><strong style="color:{fg}">{html.escape(label)}</strong>'
+                + (f'　{body_html}' if body_html else "")
+                + '</div></div>'
+            )
+        cards.append(
+            '<div style="margin:10px 0;padding:10px 12px;border:1px solid #e2e8f0;border-radius:10px;background:#ffffff">'
+            f'<div style="font-size:14px;font-weight:700;color:#0f172a;margin-bottom:6px">{head_html} {pill}</div>'
+            + "".join(rows) + '</div>'
+        )
+        cur_title = None
+        cur_items = []
+
+    for line in lines:
+        if line.startswith("__SUB__"):
+            flush()
+            cur_title = line[len("__SUB__"):].strip()
+        elif cur_title is not None:
+            cur_items.append(line)
+    flush()
+    return "".join(cards)
+
+
 def _mainline_card(item: str) -> str:
     """A board card: name + state pill + metrics + persistence + invalidation (split on ｜ or 。)."""
     item = item.replace("**", "")
@@ -389,8 +456,7 @@ def build_html(markdown: str, date: str = "", board_date: str = "") -> str:
         ("06 资金与情绪", None),
         ("07 今日推演", None),
         ("08 风险与证伪", None),
-        ("09 数据边界", None),
-        ("10 本期结论", None),
+        ("09 本期结论", None),
     ]
 
     def render_section(name: str, lines: list[str]) -> str:
@@ -402,7 +468,9 @@ def build_html(markdown: str, date: str = "", board_date: str = "") -> str:
         if title in ("三件大事", "重要大事"):
             return out + _numbered(clean)
         if title == "昨日主线":
-            return out + "".join(_mainline_card(l) for l in clean)
+            # Keep __SUB__ markers: _mainline_debate needs them.
+            raw_lines = [l.lstrip("-* ").strip() if not l.startswith("__SUB__") else l for l in lines]
+            return out + _mainline_debate(raw_lines)
         if title == "隔夜外盘":
             return out + _data_rows(clean)
         if title in ("资金与情绪",):
@@ -417,8 +485,6 @@ def build_html(markdown: str, date: str = "", board_date: str = "") -> str:
             return out + legend + _bullets(clean, color=ACCENT)
         if title == "风险与证伪":
             return out + _bullets(clean, color=UP)
-        if title == "数据边界":
-            return out + f'<div style="font-size:12px;line-height:1.7;color:{MUTED}">{_inline(" ".join(clean))}</div>'
         if title == "本期结论":
             return out + _callout(" ".join(clean).replace("**", ""), label="本期结论", color="#0f766e")
         return out + _numbered(clean)

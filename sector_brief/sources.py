@@ -609,11 +609,15 @@ def fetch_sina(limit: int = 50) -> list[dict]:
             text = _clean_text(row.get("rich_text"))
             if not text:
                 continue
+            tags = [t.get("name") for t in (row.get("tag") or []) if isinstance(t, dict)]
+            important = bool(row.get("is_focus") or row.get("is_top") or (row.get("top_value") or 0))
             items.append({
                 "source": "新浪7x24",
                 "time": str(row.get("create_time") or ""),
                 "text": text,
-                "tags": [t.get("name") for t in (row.get("tag") or []) if isinstance(t, dict)],
+                "tags": tags,
+                "important": important,
+                "hot": int(row.get("top_value") or 0),
             })
         time.sleep(0.3)
     return items[:limit]
@@ -630,11 +634,14 @@ def fetch_wallstreetcn(limit: int = 80) -> list[dict]:
             if not text:
                 continue
             ts = row.get("display_time")
+            score = int(row.get("score") or 0)
             items.append({
                 "source": "华尔街见闻",
                 "time": datetime.fromtimestamp(int(ts), CST).strftime("%Y-%m-%d %H:%M") if ts else "",
                 "text": text,
                 "tags": list(row.get("channels") or [])[:2],
+                "important": score >= 2 or bool(row.get("title")),
+                "hot": score,
             })
     return items[:limit]
 
@@ -656,11 +663,15 @@ def fetch_cls(limit: int = 50) -> list[dict]:
             continue
         subjects = [s.get("subject_name") for s in (row.get("subjects") or []) if isinstance(s, dict)]
         ts = row.get("ctime")
+        level = str(row.get("level") or "").upper()
+        important = level in ("A", "B") or bool(row.get("is_top")) or bool(row.get("bold"))
         items.append({
             "source": "财联社",
             "time": datetime.fromtimestamp(int(ts), CST).strftime("%Y-%m-%d %H:%M") if ts else "",
             "text": text,
             "tags": subjects[:3],
+            "important": important,
+            "hot": {"A": 3, "B": 2, "C": 0}.get(level, 0) + (2 if row.get("is_top") else 0),
         })
     return items[:limit]
 
@@ -703,6 +714,8 @@ def fetch_gov_policy(limit: int = 30) -> list[dict]:
             "text": title,
             "url": link.group(1).strip() if link else "",
             "tags": ["政策"],
+            "important": True,
+            "hot": 2,
         })
     return items
 

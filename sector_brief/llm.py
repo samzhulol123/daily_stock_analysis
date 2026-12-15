@@ -54,18 +54,23 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前研究员，依据�
 5. 严格使用下面10个固定栏目（编号和栏目名照抄），会渲染成HTML卡片；只用 ## 标题、- 列表、**加粗**，不要表格、代码块、JSON。
 6. 语气像交易员盘前自言自语：短句、说人话、有判断、条件式（若…则…），不写研报腔，不喊口号，不堆术语。
 
-输出结构（固定10栏。写作顺序：先写 02→10，最后回头写 01 今日定调；写完后把 01 放到最前面输出，最终文档顺序必须是 01 在前、02~10 在后。编号和栏目名照抄）：
+输出结构（固定9栏，写作顺序：先写 02→09，最后回头写 01 今日定调；写完后把 01 放到最前面，最终文档顺序必须是 01 在前、02~09 在后。编号和栏目名照抄）：
 # A股盘前简报 · YYYY-MM-DD
 ## 01 今日定调
-**必须在写完 02~10 之后最后再写。** 回看自己写的 02~10，提炼一句话（≤120字）：今天偏多/震荡/谨慎 + 核心理由 + 今日最关键验证点。整句加粗。
+**必须在写完 02~09 之后最后再写。** 回看自己写的 02~09，提炼一句话（≤120字）：今天偏多/震荡/谨慎 + 核心理由 + 今日最关键验证点。整句加粗。
 ## 02 重要大事
-4~8 条，按对交易的重要性从高到低排；有几条有信息量的就写几条，不要硬凑也不限于 3 条；同一事件只写一条。每条 45~75 字：混排政策/外盘/产业/监管，每条落到传导或影响，不能只报标题，标来源。
+数据里的 `major_events` 已经把四个新闻源（财联社/新浪7x24/华尔街见闻/中国政府网）按重要性汇总排序，带 score、来源和是否跨源重复。从里面挑 4~8 条写，不得自己另起炉灶、不得漏掉同分级别的宏观事件（PPI/CPI/非农/FOMC/国常会/政治局/关税/OPEC 这类必须优先选入，哪怕它不直接对应某个板块）。
+- 每条 45~75 字：事件 + 对A股哪个板块/风格有什么传导或影响（不能只报标题），标来源
+- 按重要性从高到低排；同一事件只写一条；跨源重复的（多个 source）优先
+- 没有对应板块的宏观数据，也要写清它改变了什么预期（利率/汇率/风险偏好）
 ## 03 昨日主线
-2~3个板块，每块写透，板块名加粗；不点名个股：
-- 第一层：**板块名**（状态：共振/修复/脉冲/退潮）｜今日涨幅+5日涨幅+主力今日/5日/20日资金+上涨家数占比+领涨是否集中（写"1只个股横跨N个细分"，不写名字）
-- 第二层：持续性判断（趋势/修复/脉冲/退潮及依据，谁在买谁在卖）
-- 第三层：最大空头论点（+一句反驳条件）
-- 第四层：证伪条件（时间点+阈值）
+2~3个板块，每块写一场「多空辩论」，板块名加粗；不点名个股；格式：
+### **板块名**（状态：共振/修复/脉冲/退潮）
+- 数据：今日涨幅、5日涨幅、主力今日/5日/20日、上涨家数占比、领涨是否集中（写"1只个股横跨N个细分"）、涨停数
+- 多头：最强看多论点（带数字）
+- 空头：最强看空论点（带数字）
+- 交锋：多空最大分歧点，2~3句辩论——空头质疑什么、多头如何回应、谁目前证据更硬
+- 裁决：偏多/偏空/均衡 + 一句依据 + 证伪条件（时间点+阈值）
 ## 04 隔夜外盘
 6条数据行（每条≤60字：指标+数值与变化+传导路径+昨日是否已反映+反例）：
 - 美债/利差
@@ -92,10 +97,9 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前研究员，依据�
 再写"主线判定：延续/高开兑现/低开修复/高低切——条件……"；若数据有prev_brief，加"上期跟踪：兑现/未兑现/需修正+原因"，无则写"首期，无对照"。
 ## 08 风险与证伪
 板块名加粗。2~3条：每条写风险、证伪阈值、观察时点（如9:35、10:00）；至少一条是"指数护盘但个股失血"或"高位股补跌"这类反向风险。
-## 09 数据边界
-≤80字：数据截至时间、缺失项、转述来源；不得补造缺失数据。
-## 10 本期结论
+## 09 本期结论
 一句话，≤40字：写今日最该盯的一件事及失效条件。
+（数据缺失只在正文相关数字后面用括号写一句“xx缺失”，不单设数据边界栏目；不编造数字。）
 """
 
 
@@ -149,6 +153,65 @@ def _policy_doc_key(text: str) -> str:
     if m:
         return m.group(1) + "|" + re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", text)[:16]
     return re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", text)[:18]
+
+
+# Macro/event keywords that usually mark a market-moving headline.
+_MAJOR_PATTERNS = re.compile(
+    r"PPI|CPI|PCE|非农|GDP|PMI|社零|工业增加值|固定资产投资|社融|M2|LPR|降准|降息|加息|利率决议|初请|零售销售|"
+    r"国常会|政治局|中央经济工作会议|十五五|两会|证监会|央行|财政部|发改委|关税|贸易|制裁|中东|俄乌|伊朗|霍尔木兹|"
+    r"FOMC|鲍威尔|美联储|欧佩克|OPEC|EIA|库存|CPI数据|财报|IPO|立案|退市|重组|停产|复产|招标|涨价|降价|"
+    r"出口管制|实体清单|反倾销|补贴|专项债|特别国债|稳市|平准"
+)
+
+
+def _major_events(news: list[dict]) -> list[dict]:
+    """Rank headlines by newsworthiness: source-ranked important flag + multi-source echo + keywords."""
+    # Normalise the text so the same headline from different sources merges.
+    def norm_key(text: str) -> str:
+        return re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", text)[:26]
+
+    buckets: dict[str, dict] = {}
+    for it in news:
+        text = str(it.get("text") or "").strip()
+        if not text:
+            continue
+        key = norm_key(text)
+        # Skip trivial corporate notices that are noise for a sector brief.
+        if re.search(r"^(?:某|.*公告).{0,6}(?:股票交易异常波动|高管辞职|董事会决议)", text):
+            continue
+        score = 0
+        if it.get("important"):
+            score += 3
+        score += int(it.get("hot") or 0)
+        if _MAJOR_PATTERNS.search(text):
+            score += 2
+        if "政策" in (it.get("topics") or []):
+            score += 1
+        # Major indices / commodities named explicitly.
+        if re.search(r"(上证|深成|创业板|科创50|沪深300|纳指|标普|道指|费半|美元指数|美债|黄金|原油|布伦特|铁矿石)", text):
+            score += 1
+        b = buckets.get(key)
+        if b is None:
+            buckets[key] = {"text": text, "time": it.get("time", ""), "sources": {it.get("source", "")},
+                            "score": score, "topics": list(it.get("topics") or []),
+                            "important": bool(it.get("important"))}
+        else:
+            b["sources"].add(it.get("source", ""))
+            b["score"] = max(b["score"], score) + 1  # cross-source echo bonus
+            if it.get("important"):
+                b["important"] = True
+            for tp in it.get("topics") or []:
+                if tp not in b["topics"]:
+                    b["topics"].append(tp)
+    ranked = sorted(buckets.values(), key=lambda x: (-x["score"], x["time"]), reverse=False)
+    # Stable: first by score desc, then time desc
+    ranked.sort(key=lambda x: (-x["score"], x["time"]), reverse=False)
+    ranked.sort(key=lambda x: (-x["score"], x["time"]))
+    out = []
+    for r in ranked[:25]:
+        out.append({"time": r["time"], "text": r["text"][:140], "sources": sorted(s for s in r["sources"] if s),
+                    "topics": r["topics"], "score": r["score"], "important": r["important"]})
+    return out
 
 
 def _clean_news(news: list[dict], industries: list[dict], focus: list[dict]) -> list[dict]:
@@ -258,6 +321,7 @@ def sanitize_context(ctx: dict) -> dict:
         "divergence": _divergence(industries + focus),
         "leader_concentration": _leader_concentration(industries, focus),
         "news": _clean_news(ctx.get("news") or [], industries, focus),
+        "major_events": _major_events(ctx.get("news") or []),
         "diff_prev_date": (ctx.get("diff") or {}).get("prev_date"),
         "diff": _diff_small(ctx, industries, focus),
         "global_markets": _clean_global(ctx.get("global_markets") or {}),
