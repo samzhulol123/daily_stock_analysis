@@ -387,8 +387,9 @@ def call_llm(ctx: dict, cfg: dict, timeout: int = 180) -> str:
         ],
         "temperature": 0.3,
         # Thinking models (deepseek-v4.1-flash-1214) spend several thousand tokens on
-        # reasoning before writing; a small budget yields empty content with finish_reason=length.
-        "max_tokens": 16000,
+        # reasoning before writing; the 9-section debate brief needs ~8-10k output + thinking,
+        # so keep a generous budget and retry once when finish_reason=length.
+        "max_tokens": 24000,
     }
     import tempfile
     from pathlib import Path
@@ -409,12 +410,17 @@ def call_llm(ctx: dict, cfg: dict, timeout: int = 180) -> str:
         return content.strip(), str(choice.get("finish_reason") or ""), int(payload.get("usage", {}).get("completion_tokens") or 0)
 
     text, finish, used = _run(body)
-    if not text:
-        # Finish=length usually means the thinking phase ate the whole budget: double it once.
+    # finish_reason=length with partial content means the report was cut mid-way (thinking +
+    # output exceeded the budget): double the budget and regenerate once.
+    if (not text) or (finish == "length" and text):
         body["max_tokens"] = min(32000, int(body["max_tokens"] * 2))
-        text, finish, used = _run(body)
+        text2, finish2, used2 = _run(body)
+        if text2:
+            text, finish, used = text2, finish2, used2
     if not text:
         raise RuntimeError(f"model returned empty content (finish={finish}, completion_tokens={used})")
+    if finish == "length":
+        raise RuntimeError(f"model output still truncated at max_tokens={body['max_tokens']} (completion_tokens={used})")
     return text
 
 

@@ -11,8 +11,14 @@ import llm
 import sources
 
 ROOT = Path(__file__).resolve().parent
-DATA = ROOT / "data"
-REPORTS = ROOT / "reports"
+# In the combined daily_stock_analysis repo, keep state under data/sector_brief and
+# reports/sector_brief so it never collides with DSA's own files and matches the workflow paths.
+if (ROOT.parent / ".github").exists():
+    DATA = ROOT.parent / "data" / "sector_brief"
+    REPORTS = ROOT.parent / "reports" / "sector_brief"
+else:
+    DATA = ROOT / "data"
+    REPORTS = ROOT / "reports"
 HISTORY = DATA / "history.json"
 NEWS_ARCHIVE = DATA / "news_archive.jsonl"
 NEWS_STATE = DATA / "news_state.json"
