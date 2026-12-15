@@ -1,0 +1,487 @@
+"""Build one sector brief: fetch data, diff with history, optionally ask the LLM, render Markdown."""
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import config
+import llm
+import sources
+
+ROOT = Path(__file__).resolve().parent
+DATA = ROOT / "data"
+REPORTS = ROOT / "reports"
+HISTORY = DATA / "history.json"
+NEWS_ARCHIVE = DATA / "news_archive.jsonl"
+NEWS_STATE = DATA / "news_state.json"
+PREV_BRIEF = DATA / "last_brief.json"
+
+# Broad/index-style concepts that pollute top/bottom concept lists.
+JUNK_CONCEPT_KEYS = (
+    "融资融券", "深股通", "沪股通", "昨日", "机构重仓", "富时罗素", "MSCI", "标普",
+    "上证", "深证", "中证", "HS300", "证金", "QFII", "基金", "转融券", "预增", "预盈",
+    "亏损", "低价", "小盘股", "中盘股", "大盘股", "百元股", "破发", "破增发", "破净",
+    "趋势股", "专精特新", "新股", "次新股", "高送转", "送转", "ST股", "壳资源",
+    "央国企", "国企改革", "广东板块", "江苏板块", "浙江板块", "山东板块", "上海板块",
+    "深圳", "北京板块", "成渝", "自贸区", "一带一路", "参股", "重仓", "预亏", "昨日首板",
+    "昨日连板", "昨日涨停", "reits", "转债",
+)
+
+
+def is_junk_board(name: str) -> bool:
+    lowered = (name or "").lower()
+    return any(k.lower() in lowered for k in JUNK_CONCEPT_KEYS)
+
+# Concept keywords used to tag news to concepts/industries for the LLM context.
+# Each entry: (topic, include keywords, exclude keywords) - exclude removes generic false matches.
+TAG_RULES: dict[str, tuple[list[str], list[str]]] = {
+    "机器人": (["机器人", "人形", "执行器", "减速器", "丝杠", "灵巧手", "机械手"], []),
+    "AI/算力": (["算力", "人工智能", "大模型", "智算", "数据中心", "GPU", "英伟达", "OpenAI", "DeepSeek", "AI应用", "AI眼镜", "AI手机", "生成式"], ["AI hardware", "AIGC概念"]),
+    "光模块/CPO": (["光模块", "CPO", "光通信", "光芯片"], []),
+    "液冷": (["液冷", "液冷服务器", "数据中心散热"], []),
+    "存储": (["存储芯片", "存储器", "HBM", "内存芯片", "DRAM", "NAND", "闪存", "长鑫"], []),
+    "半导体": (["半导体", "晶圆", "光刻", "封测", "芯片制造", "芯片设计", "台积电", "中芯国际", "半导体设备"], []),
+    "消费电子": (["消费电子", "折叠屏", "智能手机", "苹果新机", "MR头显", "AR眼镜", "AI眼镜", "可穿戴", "Vision Pro"], []),
+    "消费": (["消费券", "促消费", "社零", "社会消费品零售", "以旧换新", "旅游", "免税", "白酒", "餐饮", "文旅", "春节档", "零售额", "消费贷", "食品饮料", "零食", "乳制品", "预制菜"], ["消费贷集中", "消费电子"]),
+    "金融": (["降准", "降息", "LPR", "MLF", "逆回购", "银行板块", "券商板块", "保险板块", "资本市场", "证监会", "央行", "汇率中间价"], []),
+    "医药": (["创新药", "医药", "医疗", "集采", "医保", "临床", "CXO", "生物制药", "疫苗", "医疗器械"], ["医药股权", "医药零售"]),
+    "军工": (["军工", "国防军工", "航天", "卫星", "低空经济", "飞行汽车", "无人机", "大飞机", "C919", "商业航天"], ["国防投资", "国防部"]),
+    "黄金/资源": (["黄金", "贵金属", "稀土", "铜价", "锂价", "原油", "煤炭", "有色", "铁矿", "碳酸锂"], []),
+    "新能源": (["光伏", "锂电", "储能", "固态电池", "风电", "新能源车", "充电桩", "虚拟电厂", "新型能源体系"], []),
+    "地产": (["房地产", "楼市", "住房", "房企", "房贷", "保障房", "城市更新"], ["房地产投资诈骗"]),
+    "宏观/外盘": (["美联储", "美股", "纳指", "道指", "美债", "美元指数", "日经", "欧洲央行", "关税", "贸易", "G20", "非农", "CPI", "GDP"], []),
+    "政策": (["国常会", "中央政治局", "政治局会议", "中央经济工作会议", "国务院", "人民银行", "央行", "财政部", "证监会",
+              "发改委", "工信部", "商务部", "国家能源局", "住建部", "金融监管总局", "国资委",
+              "十五五", "两重", "两新", "以旧换新", "专项债", "特别国债", "降准", "降息", "LPR",
+              "稳市机制", "中长期资金", "城市更新", "化债", "征求意见", "印发", "条例", "办法", "细则"], []),
+}
+
+
+def tag_news(items: list[dict]) -> list[dict]:
+    tagged = []
+    for item in items:
+        text = item.get("text", "")
+        hits = []
+        for topic, (include, exclude) in TAG_RULES.items():
+            if any(k in text for k in include) and not any(k in text for k in exclude):
+                hits.append(topic)
+        # Policy wording from Sina/WSCN/CLS is as valuable as the gov.cn feed: keep the tag.
+        if "政策" in (item.get("tags") or []) and "政策" not in hits:
+            hits.insert(0, "政策")
+        tagged.append({**item, "topics": hits})
+    return tagged
+
+
+def now_cst() -> datetime:
+    return datetime.now(sources.CST)
+
+
+def derive_board_date(indices: list[dict], breadth_date: str | None,
+                      history: list[dict]) -> str:
+    """Return the last closed session the board data belongs to (YYYY-MM-DD)."""
+    # 1. Eastmoney breadth returns qdate=YYYYMMDD when available.
+    if breadth_date and len(str(breadth_date)) >= 8:
+        raw = str(breadth_date)
+        try:
+            return f"{raw[:4]}-{raw[4:6]}-{raw[6:8]}"
+        except ValueError:
+            pass
+    # 2. Tencent index quotes carry a timestamp YYYYMMDDHHMMSS in field 30.
+    for idx in indices:
+        stamp = str(idx.get("time") or "")
+        if len(stamp) >= 8:
+            try:
+                return f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}"
+            except ValueError:
+                pass
+    # 3. Fall back to the most recent snapshot date already on disk, then today.
+    for item in reversed(history):
+        if item.get("date"):
+            return item["date"]
+    return now_cst().strftime("%Y-%m-%d")
+
+
+def load_history() -> list[dict]:
+    if HISTORY.exists():
+        try:
+            return json.loads(HISTORY.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return []
+    return []
+
+
+def save_history(history: list[dict], today: dict) -> None:
+    days = [h for h in history if h.get("date") != today["date"]]
+    days.append(today)
+    days.sort(key=lambda h: h.get("date", ""))
+    days = days[-90:]
+    DATA.mkdir(parents=True, exist_ok=True)
+    HISTORY.write_text(json.dumps(days, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _extract_section(body: str, names: tuple[str, ...]) -> str:
+    """Return the text of the first matching '## ' section, flattened to one line."""
+    lines = body.splitlines()
+    capture = False
+    buf: list[str] = []
+    for line in lines:
+        if line.startswith("## "):
+            # Numbered sections look like '## 01 今日定调'
+            title = line[3:].strip()
+            title = title[3:].strip() if title[:2].isdigit() else title
+            if capture:
+                break
+            capture = any(n in title for n in names)
+            continue
+        if capture and line.strip():
+            buf.append(line.strip().lstrip("-* ").strip())
+    return " ".join(buf)[:600]
+
+
+def load_prev_brief(title_date: str) -> dict:
+    """Load the most recent earlier brief summary for '上期跟踪'."""
+    if not PREV_BRIEF.exists():
+        return {}
+    try:
+        prev = json.loads(PREV_BRIEF.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return {}
+    if not prev.get("date") or prev["date"] >= title_date:
+        return {}
+    return prev
+
+
+def save_prev_brief(title_date: str, body: str) -> None:
+    """Persist today's call and watch items so tomorrow's brief can mark them."""
+    prev = {
+        "date": title_date,
+        "call": _extract_section(body, ("今日定调", "一句话结论")),
+        "mainline": _extract_section(body, ("昨日主线", "主线")),
+        "watch": _extract_section(body, ("风险与证伪", "今日观察", "观察")),
+        "scenario": _extract_section(body, ("今日推演", "推演")),
+    }
+    DATA.mkdir(parents=True, exist_ok=True)
+    PREV_BRIEF.write_text(json.dumps(prev, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def board_lookup(rows: list[dict]) -> dict[str, dict]:
+    return {r["name"]: r for r in rows}
+
+
+def compute_diff(today: dict, history: list[dict]) -> dict:
+    """Compare today's boards with the most recent earlier snapshot."""
+    prev = None
+    for h in reversed(history):
+        if h.get("date") and h["date"] < today["date"]:
+            prev = h
+            break
+    if not prev:
+        return {"prev_date": None}
+    prev_lookup = {r["name"]: r for r in (prev.get("industries") or []) + (prev.get("concepts") or [])}
+
+    def delta(rows: list[dict], key: str) -> dict:
+        out = {}
+        for r in rows:
+            p = prev_lookup.get(r["name"])
+            if not p:
+                continue
+            out[r["name"]] = {
+                "pct": round(r.get("pct", 0) - p.get("pct", 0), 2),
+                "main": round(r.get("main", 0) - p.get("main", 0), 2),
+                "main5": round(r.get("main5", 0) - p.get("main5", 0), 2),
+            }
+        return out
+
+    return {
+        "prev_date": prev["date"],
+        "industries": delta(today["industries"], "industries"),
+        "concepts": delta(today["concepts"], "concepts"),
+    }
+
+
+def pick_news(items: list[dict], topics: list[str], limit: int = 3) -> list[dict]:
+    if not topics:
+        return []
+    picked = [it for it in items if set(it.get("topics", [])) & set(topics)]
+    return picked[:limit]
+
+
+def dedupe_news(items: list[dict]) -> list[dict]:
+    out, seen = [], set()
+    for item in items:
+        key = sources._news_key(item.get("text", ""))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+    out.sort(key=lambda it: it.get("time", ""), reverse=True)
+    return out
+
+
+def load_archived_news(since: datetime) -> list[dict]:
+    if not NEWS_ARCHIVE.exists():
+        return []
+    out = []
+    for line in NEWS_ARCHIVE.read_text(encoding="utf-8").splitlines():
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        ts = item.get("time") or ""
+        if not ts:
+            continue
+        try:
+            if datetime.strptime(ts[:16], "%Y-%m-%d %H:%M").replace(tzinfo=sources.CST) < since:
+                continue
+        except ValueError:
+            continue
+        out.append(item)
+    return out
+
+
+def archive_news(items: list[dict], since: datetime) -> None:
+    """Append new items to a JSONL archive (bounded by a 7-day window on read)."""
+    if not items:
+        return
+    DATA.mkdir(parents=True, exist_ok=True)
+    existing = load_archived_news(since - timedelta(days=7))
+    seen = {sources._news_key(it.get("text", "")) for it in existing}
+    with NEWS_ARCHIVE.open("a", encoding="utf-8") as fh:
+        for item in items:
+            key = sources._news_key(item.get("text", ""))
+            if key in seen:
+                continue
+            seen.add(key)
+            fh.write(json.dumps(item, ensure_ascii=False) + "\n")
+
+
+# Individual stock names are removed from the brief: the product is sector-level only.
+def sanitize_stock_names(body: str, context: dict) -> str:
+    """Replace company names that leaked into the model output with sector-neutral wording."""
+    names: set[str] = set()
+    for row in (context.get("industries") or []) + (context.get("focus_concepts") or []):
+        leader = str(row.get("leader") or "").strip()
+        if leader and len(leader) >= 2:
+            names.add(leader)
+    for row in ((context.get("market") or {}).get("top_streaks") or []):
+        nm = str(row.get("name") or "").strip()
+        if nm and len(nm) >= 2:
+            names.add(nm)
+    out = body
+    for nm in sorted(names, key=len, reverse=True):
+        if nm in out:
+            out = out.replace(nm, "某领涨股")
+    return out
+
+
+def build(options: dict | None = None) -> dict:
+    options = options or {}
+    cfg = config.load()
+    day = now_cst().strftime("%Y-%m-%d")
+    errors = []
+
+    industries, concepts, indices, market, news = [], [], [], {}, {"items": [], "errors": []}
+    try:
+        industries = sources.fetch_industries()
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"industries: {exc}")
+    try:
+        concepts = sources.fetch_concepts()
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"concepts: {exc}")
+    if not industries or not concepts:
+        # fallback to Eastmoney board lists
+        try:
+            if not industries:
+                industries = sources._em_board("2")
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"eastmoney industries: {exc}")
+        try:
+            if not concepts:
+                concepts = sources._em_board("3")
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"eastmoney concepts: {exc}")
+
+    try:
+        indices = sources.fetch_indices()
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"indices: {exc}")
+    try:
+        market = sources.fetch_breadth_and_limits()
+        errors.extend(market.get("errors") or [])
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"market: {exc}")
+    global_markets = {}
+    if not options.get("no_global"):
+        try:
+            global_markets = sources.fetch_global_markets()
+            errors.extend(global_markets.get("errors") or [])
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"global: {exc}")
+
+    since = now_cst() - timedelta(hours=cfg["news_hours"])
+    policy_since = now_cst() - timedelta(days=cfg.get("policy_max_age_days", 21))
+    # Reuse archived news so a missed run or repeated fetch still sees each item once.
+    last_run = None
+    if NEWS_STATE.exists():
+        try:
+            last_run = datetime.fromisoformat(json.loads(NEWS_STATE.read_text(encoding="utf-8"))["last_run"])
+        except Exception:  # noqa: BLE001
+            last_run = None
+    fetch_since = min(since, last_run) if last_run else since
+    if not options.get("no_news"):
+        try:
+            news = sources.fetch_news(since=fetch_since, policy_since=policy_since)
+            errors.extend(news.get("errors") or [])
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"news: {exc}")
+        archive_news(news.get("items") or [], since)
+    archived = load_archived_news(since)
+    merged = dedupe_news((news.get("items") or []) + archived)
+    # Drop stale policy items (older than the policy window) so the model only sees fresh ones.
+    merged = [it for it in merged
+              if not (it.get("source") == "中国政府网" and sources._is_older(it.get("time", ""), policy_since))]
+    tagged = tag_news(merged)
+    try:
+        DATA.mkdir(parents=True, exist_ok=True)
+        NEWS_STATE.write_text(json.dumps({"last_run": now_cst().isoformat()}, ensure_ascii=False), encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+
+    focus_names = cfg["focus_concepts"]
+    concept_lookup = board_lookup(concepts)
+    focus = [concept_lookup[n] for n in focus_names if n in concept_lookup]
+    missing_focus = [n for n in focus_names if n not in concept_lookup]
+
+    history = load_history()
+    clean_concepts = [r for r in concepts if not is_junk_board(r["name"])]
+
+    # Historical pct used for style leadership (big cap vs small cap vs dividend).
+    style_hist = {}
+    try:
+        style_hist = sources.fetch_index_pct_history(6)
+    except Exception:  # noqa: BLE001
+        pass
+    indices_style = {}
+    today_pct = {i["name"]: i.get("pct") for i in indices}
+    for name, pcts in style_hist.items():
+        if pcts:
+            # Use today's quote from the main index table; the Sina series only supplies 5-day trend.
+            indices_style[name] = {
+                "pct_today": today_pct.get(name),
+                "pct_5d": round(sum(pcts[-5:]), 2) if len(pcts) >= 5 else round(sum(pcts), 2),
+                "recent_daily_pct": pcts[-5:],
+            }
+
+    # The email opens at 08:00 the next morning. Board data always reflects the last closed
+    # session, so derive that date from the data instead of assuming it is "today".
+    brief_time = now_cst()
+    board_date = derive_board_date(indices, market.get("date"), history)
+    today = {
+        "date": day,
+        "generated": now_cst().strftime("%Y-%m-%d %H:%M"),
+        "industries": [{k: r[k] for k in ("name", "pct", "pct5", "pct20", "main5", "main", "main20", "up", "total", "leader")} for r in industries],
+        "concepts": [{k: r[k] for k in ("name", "pct", "pct5", "pct20", "main", "main5", "main20", "up", "total", "leader")}
+                     for r in clean_concepts],
+        "indices": [{k: r[k] for k in ("name", "price", "pct", "amount")} for r in indices],
+        "market": {k: market.get(k) for k in (
+            "up", "down", "flat", "zt", "dt", "height", "top_streaks", "date",
+            "zt_by_industry", "promotion", "yesterday_premium", "yesterday_limit_up_n",
+            "yesterday_red_rate", "yesterday_limit_up_rate")},
+    }
+    diff = compute_diff(today, history)
+
+    # Total two-market turnover and its change vs the previous snapshot.
+    def total_amount(day_indices: list[dict]) -> float | None:
+        vals = [i["amount"] for i in day_indices if i.get("name") in ("上证指数", "深证成指") and i.get("amount")]
+        return sum(vals) if len(vals) == 2 else None
+    amt_today = total_amount(today["indices"])
+    amt_prev = None
+    for h in reversed(history):
+        if h.get("date", "") < board_date:
+            amt_prev = total_amount(h.get("indices") or [])
+            break
+    amount_change = None
+    if amt_today and amt_prev:
+        amount_change = {
+            "today_yi": round(amt_today / 1e8),
+            "prev_yi": round(amt_prev / 1e8),
+            "change_pct": round((amt_today / amt_prev - 1) * 100, 1),
+        }
+
+    # The title date is the morning the reader opens the mail (e.g. 12/16); the board data
+    # belongs to the previous completed session (12/15).
+    if brief_time.hour < 9:
+        title_date = brief_time.strftime("%Y-%m-%d")
+    else:
+        title_date = (brief_time + timedelta(days=1)).strftime("%Y-%m-%d")
+    # If today is a trading day and the board data is already today's close (evening run),
+    # the brief being read tomorrow should still point to today's session as the last close.
+    context = {
+        "date": title_date,
+        "brief_time": brief_time.strftime("%Y-%m-%d %H:%M"),
+        "board_date": board_date,
+        "generated": today["generated"],
+        "is_premarket": brief_time.hour < 9,
+        "generated_evening": brief_time.hour >= 18,
+        "indices": today["indices"],
+        "indices_style": indices_style,
+        "amount_change": amount_change,
+        "market": today["market"],
+        "industries": industries,
+        "focus_concepts": focus,
+        "all_concepts": clean_concepts,
+        "news": tagged,
+        "diff": diff,
+        "missing_focus": missing_focus,
+        "global_markets": global_markets,
+        "prev_brief": load_prev_brief(title_date),
+        "errors": errors,
+        "history_days": len(history),
+    }
+
+    mode = options.get("mode") or "auto"
+    use_llm = bool(cfg["api_key"]) and not options.get("no_llm")
+    if mode == "template" or not use_llm:
+        body = llm.template_report(context)
+        llm_used = False
+    else:
+        try:
+            body = llm.call_llm(context, cfg)
+            llm_used = True
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"llm: {exc}")
+            body = llm.template_report(context)
+            llm_used = False
+
+    # Board names are bolded on purpose; only cap runaway bold usage (safety net).
+    # Safety net only: prompt asks for bold board names + 3 key judgments (~10-15 spans).
+    body = sanitize_stock_names(body.strip(), context)
+    body = llm.limit_bold(body, max_bold=40)
+    report = body + "\n"
+    save_prev_brief(title_date, body)
+    if errors:
+        report += "\n---\n数据缺口：" + "；".join(str(e)[:160] for e in errors) + "\n"
+
+    REPORTS.mkdir(parents=True, exist_ok=True)
+    out_path = REPORTS / f"sector_brief_{title_date}.md"
+    out_path.write_text(report, encoding="utf-8")
+    save_history(history, today)
+
+    return {
+        "date": title_date,
+        "board_date": board_date,
+        "path": str(out_path),
+        "report": report,
+        "llm_used": llm_used,
+        "errors": errors,
+        "cfg": cfg,
+        "stats": {
+            "industries": len(industries),
+            "concepts": len(concepts),
+            "focus_concepts": len(focus),
+            "news": len(tagged),
+        },
+    }

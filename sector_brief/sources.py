@@ -1,0 +1,695 @@
+"""Free data fetchers for the sector brief (stdlib + curl only).
+
+Primary board data: Tencent rank API (stable, 124 sub-industries + 800+ concepts).
+Market breadth / limit-up: Eastmoney push2ex (fallback: mark as missing).
+News: Sina 7x24, Wallstreetcn live, CLS telegraph (signed).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.parse
+from datetime import datetime, timedelta, timezone
+
+CST = timezone(timedelta(hours=8))
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36"
+CURL = shutil.which("curl.exe") or shutil.which("curl") or "curl"
+# --ssl-no-revoke is a Windows schannel flag; Linux curl rejects it.
+_CURL_EXTRA: list[str] = []
+if "windows" in sys.platform.lower():
+    _CURL_EXTRA = ["--ssl-no-revoke"]
+
+
+class FetchError(RuntimeError):
+    pass
+
+
+def http(url: str, headers: dict | None = None, timeout: int = 20, tries: int = 4) -> bytes:
+    cmd = [CURL, "-sS", "--compressed", *_CURL_EXTRA, "-m", str(timeout), "-A", UA]
+    for key, value in (headers or {}).items():
+        cmd += ["-H", f"{key}: {value}"]
+    cmd.append(url)
+    last = ""
+    for attempt in range(tries):
+        proc = subprocess.run(cmd, capture_output=True, timeout=timeout + 10)
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout
+        last = proc.stderr.decode("utf-8", "replace").strip()[:200] or f"exit {proc.returncode}"
+        time.sleep(0.5 * (attempt + 1))
+    raise FetchError(f"{last} <- {url[:90]}")
+
+
+def http_with_files(url: str, body_file, header_file, timeout: int = 180, tries: int = 2) -> bytes:
+    """POST a file body with headers read from a curl header file (keeps secrets off argv)."""
+    cmd = [CURL, "-sS", "--compressed", *_CURL_EXTRA, "-m", str(timeout), "-A", UA,
+           "-X", "POST", "--data-binary", f"@{body_file}", "-H", f"@{header_file}", url]
+    last = ""
+    for attempt in range(tries):
+        proc = subprocess.run(cmd, capture_output=True, timeout=timeout + 15)
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout
+        last = proc.stderr.decode("utf-8", "replace").strip()[:200] or f"exit {proc.returncode}"
+        time.sleep(1.0 * (attempt + 1))
+    raise FetchError(f"llm request failed: {last}")
+
+
+def get_json(url: str, headers: dict | None = None, **kwargs):
+    raw = http(url, headers=headers, **kwargs).decode("utf-8", "replace").strip()
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise FetchError(f"not json ({raw[:80]!r}) <- {url[:80]}") from exc
+
+
+def _f(value, default=0.0) -> float:
+    try:
+        if value in (None, "", "-"):
+            return default
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+# ---------------------------------------------------------------- boards
+
+def _tencent_board(board_type: str) -> list[dict]:
+    rows, offset = [], 0
+    while offset < 1200:
+        q = urllib.parse.urlencode({
+            "board_type": board_type, "sort_type": "price", "direct": "down",
+            "offset": str(offset), "count": "200",
+        })
+        data = get_json("https://proxy.finance.qq.com/cgi/cgi-bin/rank/pt/getRank?" + q)
+        payload = data.get("data") or {}
+        block = payload.get("rank_list") or []
+        if not block:
+            break
+        rows.extend(block)
+        total = int(_f(payload.get("total"), 0)) or 0
+        offset += len(block)
+        if total and offset >= total:
+            break
+        time.sleep(0.25)
+    out = []
+    for row in rows:
+        zgb = str(row.get("zgb") or "0/0")
+        up, _, total_n = zgb.partition("/")
+        leader = row.get("lzg") or {}
+        out.append({
+            "code": row.get("code"),
+            "name": str(row.get("name") or "").strip(),
+            "pct": _f(row.get("zdf")),
+            "pct5": _f(row.get("zdf_d5")),
+            "pct20": _f(row.get("zdf_d20")),
+            # Tencent money fields are in 万元; store 亿元
+            "main": round(_f(row.get("zljlr")) / 1e4, 2),
+            "main5": round(_f(row.get("zljlr_d5")) / 1e4, 2),
+            "main20": round(_f(row.get("zljlr_d20")) / 1e4, 2),
+            "up": int(_f(up, 0)),
+            "total": int(_f(total_n, 0)),
+            "leader": str(leader.get("name") or ""),
+            "leader_pct": _f(leader.get("zdf")),
+            "turnover": round(_f(row.get("turnover")) / 1e4, 1),
+        })
+    return out
+
+
+def fetch_industries() -> list[dict]:
+    """All second-level industries (124 on Tencent)."""
+    return _tencent_board("hy2")
+
+
+def fetch_concepts() -> list[dict]:
+    """All concepts (800+)."""
+    return _tencent_board("gn")
+
+
+def _em_board(kind: str) -> list[dict]:
+    rows = []
+    for pn in range(1, 8):
+        q = urllib.parse.urlencode({
+            "pn": str(pn), "pz": "100", "po": "1", "np": "1",
+            "ut": "b2884a393a59ad64002292a3e90d46a5", "fltt": "2", "invt": "2",
+            "fid": "f3", "fs": f"m:90 t:{kind}",
+            "fields": "f12,f14,f3,f62,f164,f104,f105,f136,f140",
+        })
+        data = get_json("https://push2.eastmoney.com/api/qt/clist/get?" + q,
+                        {"Referer": "https://quote.eastmoney.com/"})
+        payload = data.get("data") or {}
+        block = payload.get("diff") or []
+        if isinstance(block, dict):
+            block = list(block.values())
+        if not block:
+            break
+        for item in block:
+            rows.append({
+                "code": item.get("f12"),
+                "name": str(item.get("f14") or "").strip(),
+                "pct": _f(item.get("f3")),
+                "main": round(_f(item.get("f62")) / 1e8, 2),
+                "main5": round(_f(item.get("f164")) / 1e8, 2),
+                "up": int(_f(item.get("f104"), 0)),
+                "down": int(_f(item.get("f105"), 0)),
+                "leader": str(item.get("f140") or ""),
+            })
+        if pn * 100 >= int(_f(payload.get("total"), 0)):
+            break
+        time.sleep(0.6)
+    return rows
+
+
+# ---------------------------------------------------------------- market
+
+INDEX_CODES = [
+    ("上证指数", "sh000001"),
+    ("深证成指", "sz399001"),
+    ("创业板指", "sz399006"),
+    ("科创50", "sh000688"),
+    ("沪深300", "sh000300"),
+    ("上证50", "sh000016"),
+    ("中证1000", "sh000852"),
+    ("中证红利", "sh000922"),
+]
+
+
+def fetch_indices() -> list[dict]:
+    symbols = ",".join(code for _, code in INDEX_CODES)
+    raw = http("https://qt.gtimg.cn/q=" + symbols).decode("gbk", "replace")
+    found = {}
+    for chunk in raw.split(";"):
+        if "~" not in chunk:
+            continue
+        parts = chunk.split("=", 1)[-1].strip().strip('"').split("~")
+        if len(parts) < 35:
+            continue
+        found[parts[2]] = parts
+    out = []
+    for name, symbol in INDEX_CODES:
+        parts = found.get(symbol[2:])
+        if not parts:
+            continue
+        amount = None
+        for token in parts:
+            if token.count("/") == 2:
+                bits = token.split("/")
+                try:
+                    amount = float(bits[2])
+                except (ValueError, IndexError):
+                    amount = None
+                break
+        out.append({
+            "name": name,
+            "code": symbol,
+            "price": _f(parts[3]),
+            "pct": _f(parts[32]),
+            "amount": amount,  # 元
+            "time": parts[30] if len(parts) > 30 else "",
+        })
+    return out
+
+
+def fetch_index_pct_history(days: int = 6) -> dict[str, list[float]]:
+    """Daily pct change for our tracked indices via Sina (for style leadership trends)."""
+    out: dict[str, list[float]] = {}
+    for name, symbol in INDEX_CODES:
+        try:
+            q = urllib.parse.urlencode({
+                "symbol": symbol, "scale": "240", "ma": "no", "datalen": str(days + 1),
+            })
+            raw = http("https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?" + q)
+            rows = json.loads(raw.decode("utf-8", "replace").strip() or "[]")
+            closes = [float(r["close"]) for r in rows if r.get("close")]
+            pcts = [round((closes[i] / closes[i - 1] - 1) * 100, 2) for i in range(1, len(closes))]
+            if pcts:
+                out[name] = pcts
+        except Exception:  # noqa: BLE001 - per-index best effort
+            continue
+    return out
+
+
+def fetch_breadth_and_limits() -> dict:
+    result = {"up": None, "down": None, "flat": None, "zt": None, "dt": None,
+              "height": None, "top_streaks": [], "date": None, "errors": []}
+    try:
+        data = get_json("https://push2ex.eastmoney.com/getTopicZDFenBu?ut=7eea3edcaed734bea9cbfc24409ed989&dpt=wz.ztzt")
+        payload = data.get("data") or {}
+        up = down = flat = 0
+        for item in payload.get("fenbu") or []:
+            for key, value in item.items():
+                n, count = int(key), int(value)
+                if n > 0:
+                    up += count
+                elif n < 0:
+                    down += count
+                else:
+                    flat += count
+        result.update(up=up, down=down, flat=flat, date=str(payload.get("qdate") or ""))
+    except Exception as exc:  # noqa: BLE001
+        result["errors"].append(f"breadth: {exc}")
+
+    day = result["date"] or datetime.now(CST).strftime("%Y%m%d")
+    try:
+        q = urllib.parse.urlencode({
+            "ut": "7eea3edcaed734bea9cbfc24409ed989", "dpt": "wz.ztzt",
+            "Pageindex": "0", "pagesize": "5000", "sort": "zs:desc", "date": day,
+        })
+        y = get_json("https://push2ex.eastmoney.com/getYesterdayZTPool?" + q)
+        ypool = (y.get("data") or {}).get("pool") or []
+        zdps = [_f(it.get("zdp")) for it in ypool if it.get("zdp") is not None]
+        if zdps:
+            result["yesterday_premium"] = round(sum(zdps) / len(zdps), 2)
+            result["yesterday_limit_up_n"] = len(zdps)
+            result["yesterday_red_rate"] = round(sum(1 for z in zdps if z > 0) / len(zdps) * 100, 1)
+            result["yesterday_limit_up_rate"] = round(sum(1 for z in zdps if z >= 9.5) / len(zdps) * 100, 1)
+    except Exception as exc:  # noqa: BLE001
+        result["errors"].append(f"yesterday pool: {exc}")
+    for kind, pool in (("zt", "getTopicZTPool"), ("dt", "getTopicDTPool")):
+        try:
+            q = urllib.parse.urlencode({
+                "ut": "7eea3edcaed734bea9cbfc24409ed989", "dpt": "wz.ztzt",
+                "Pageindex": "0", "pagesize": "10000", "sort": "lbc:desc", "date": day,
+            })
+            data = get_json(f"https://push2ex.eastmoney.com/{pool}?" + q)
+            payload = data.get("data") or {}
+            items = payload.get("pool") or []
+            count = int(_f(payload.get("tc"), len(items)))
+            result[kind] = count
+            if kind == "zt":
+                items.sort(key=lambda it: (-int(it.get("lbc") or 0), int(it.get("fbt") or 0)))
+                top = items[0] if items else None
+                result["height"] = int(top.get("lbc") or 0) if top else 0
+                streaks = []
+                for it in items:
+                    if int(it.get("lbc") or 0) < 2:
+                        continue
+                    stats = it.get("zttj") or {}
+                    streaks.append({
+                        "name": it.get("n"), "lbc": int(it.get("lbc") or 0),
+                        "days": int(stats.get("days") or 0), "ct": int(stats.get("ct") or 0),
+                        "industry": it.get("hybk"), "fund_yi": round(_f(it.get("fund")) / 1e8, 2),
+                    })
+                result["top_streaks"] = streaks[:8]
+                # Industry distribution of limit-ups: where the money is chasing.
+                by_ind: dict[str, int] = {}
+                for it in items:
+                    ind = str(it.get("hybk") or "未分类")
+                    by_ind[ind] = by_ind.get(ind, 0) + 1
+                result["zt_by_industry"] = sorted(by_ind.items(), key=lambda kv: -kv[1])[:8]
+                # Promotion rate within the pool: how many are >=2 boards vs total.
+                result["promotion"] = {
+                    "two_plus": sum(1 for it in items if int(it.get("lbc") or 0) >= 2),
+                    "total": len(items),
+                }
+        except Exception as exc:  # noqa: BLE001
+            result["errors"].append(f"{kind}: {exc}")
+    return result
+
+
+# ---------------------------------------------------------------- global / cross-asset
+
+# Tencent global symbols. hf_* rows: price, pct, bid, ask, high, low, time, prev_settle, prev_close, ...
+# us*/hk* rows are ~-delimited: [3]=price, [4]=prev_close, [31]=time, [32]=pct.
+GLOBAL_FUTURES = [
+    ("WTI原油", "hf_CL", "美元/桶"),
+    ("布伦特原油", "hf_OIL", "美元/桶"),
+    ("COMEX黄金", "hf_GC", "美元/盎司"),
+    ("COMEX白银", "hf_SI", "美元/盎司"),
+    ("COMEX铜", "hf_HG", "美分/磅"),
+    ("标普500期货", "hf_ES", "点"),
+]
+GLOBAL_INDICES = [
+    ("纳斯达克", "usIXIC", "点"),
+    ("标普500", "usINX", "点"),
+    ("道琼斯", "usDJI", "点"),
+    ("恒生指数", "hkHSI", "点"),
+]
+# Sina daily series appended with pct vs previous close (SOX is the key A-share tech clock).
+GLOBAL_SINA_DAILY = [
+    ("费城半导体", ".SOX", "点"),
+]
+
+
+def fetch_trading_calendar() -> list[str]:
+    """Recent SSE trading dates (for skipping non-trading days in CI)."""
+    try:
+        q = urllib.parse.urlencode({
+            "symbol": "sh000001", "scale": "240", "ma": "no", "datalen": "10",
+        })
+        raw = http("https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?" + q)
+        rows = json.loads(raw.decode("utf-8", "replace").strip() or "[]")
+        return [str(r.get("day")) for r in rows if r.get("day")]
+    except Exception:  # noqa: BLE001
+        return []
+# Symbols with no free real-time quote; kept in config so they are easy to swap later.
+GLOBAL_UNAVAILABLE = [
+    ("美债实际利率", "FRED T+1，早 8 点未必更新，未纳入"),
+    ("人民币中间价", "可用 Offshore CNH 替代，见 fx"),
+]
+
+
+def _global_quotes() -> dict[str, dict]:
+    symbols = [s for _, s, _ in GLOBAL_FUTURES] + [s for _, s, _ in GLOBAL_INDICES]
+    raw = http("https://qt.gtimg.cn/q=" + ",".join(symbols)).decode("gbk", "replace")
+    out: dict[str, dict] = {}
+    for chunk in raw.split(";"):
+        m = re.search(r'v_(\w+)="([^"]*)"', chunk)
+        if not m:
+            continue
+        sym, val = m.group(1), m.group(2)
+        if not val:
+            continue
+        if sym.startswith("hf_"):
+            p = val.split(",")
+            if len(p) < 14:
+                continue
+            try:
+                price, pct = float(p[0]), float(p[1])
+            except ValueError:
+                continue
+            out[sym] = {"price": price, "pct": pct, "time": f"{p[12]} {p[6]}" if len(p) > 12 else p[6]}
+        else:
+            p = val.split("~")
+            if len(p) < 33:
+                continue
+            try:
+                price = float(p[3])
+                pct = float(p[32]) if p[32] not in ("", "-") else 0.0
+            except ValueError:
+                continue
+            out[sym] = {"price": price, "pct": pct, "time": p[30] if len(p) > 30 else ""}
+    return out
+
+
+def fetch_a50_and_hsi_futures() -> list[dict]:
+    """FTSE China A50 futures (Sina) and Hang Seng futures (Tencent) — the pre-open clock."""
+    out = []
+    try:
+        raw = http("https://hq.sinajs.cn/list=hf_CHA50CFD", {"Referer": "https://finance.sina.com.cn/"}).decode("gbk", "replace")
+        m = re.search(r'="([^"]*)"', raw)
+        if m and m.group(1):
+            p = m.group(1).split(",")
+            out.append({"name": "A50期货", "price": float(p[0]), "pct": float(p[1]) if p[1] else 0.0,
+                        "time": f"{p[12]} {p[6]}" if len(p) > 12 else p[6], "unit": "点"})
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        raw = http("https://qt.gtimg.cn/q=hf_HSI").decode("gbk", "replace")
+        m = re.search(r'="([^"]*)"', raw)
+        if m and m.group(1):
+            p = m.group(1).split(",")
+            out.append({"name": "恒指期货", "price": float(p[0]), "pct": float(p[1]) if p[1] else 0.0,
+                        "time": f"{p[12]} {p[6]}" if len(p) > 12 else p[6], "unit": "点"})
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+ASIA_PEERS = [
+    ("韩国KOSPI", "100.KS11"),
+    ("日经225", "100.N225"),
+    ("台湾加权", "100.TWII"),
+]
+
+
+def fetch_asia_peers() -> list[dict]:
+    """Asian equity peers open before the A-share session (Korea opens 08:00 Beijing)."""
+    out = []
+    for name, secid in ASIA_PEERS:
+        try:
+            q = urllib.parse.urlencode({"secid": secid, "fltt": "2",
+                                        "fields": "f43,f57,f58,f169,f170,f60"})
+            data = get_json("https://push2.eastmoney.com/api/qt/stock/get?" + q,
+                            {"Referer": "https://quote.eastmoney.com/"})
+            payload = data.get("data") or {}
+            price = payload.get("f43")
+            pct = payload.get("f170")
+            if price in (None, "-") or pct in (None, "-"):
+                continue
+            out.append({"name": name, "price": float(price), "pct": float(pct),
+                        "change": float(payload.get("f169") or 0), "unit": "点"})
+        except Exception:  # noqa: BLE001 - best effort per index
+            continue
+    return out
+
+
+def fetch_dollar_and_cnh() -> dict:
+    """Dollar index (UDI) and offshore yuan (USD/CNH) from Eastmoney global list."""
+    try:
+        q = urllib.parse.urlencode({
+            "fltt": "2", "secids": "100.UDI,100.USDCNH", "fields": "f2,f3,f4,f12,f14",
+        })
+        data = get_json("https://push2.eastmoney.com/api/qt/ulist.np/get?" + q,
+                        {"Referer": "https://quote.eastmoney.com/"})
+        out = {}
+        for item in (data.get("data") or {}).get("diff") or []:
+            code = item.get("f12")
+            if code == "UDI":
+                out["dxy"] = {"price": item.get("f2"), "pct": item.get("f3")}
+            elif code == "USDCNH":
+                out["usdcnh"] = {"price": item.get("f2"), "pct": item.get("f3")}
+        return out
+    except Exception as exc:  # noqa: BLE001
+        return {"error": str(exc)}
+
+
+def fetch_global_markets() -> dict:
+    """Overnight cross-asset snapshot: oil, metals, US futures/indices, HSI, and bond yields."""
+    result: dict = {"futures": [], "indices": [], "bonds": {}, "fx": {}, "errors": [], "unavailable": GLOBAL_UNAVAILABLE}
+    try:
+        quotes = _global_quotes()
+        for name, sym, unit in GLOBAL_FUTURES:
+            q = quotes.get(sym)
+            if q:
+                result["futures"].append({"name": name, **q, "unit": unit})
+        for name, sym, unit in GLOBAL_INDICES:
+            q = quotes.get(sym)
+            if q:
+                result["indices"].append({"name": name, **q, "unit": unit})
+    except Exception as exc:  # noqa: BLE001
+        result["errors"].append(f"global quotes: {exc}")
+
+    result["futures"] += fetch_a50_and_hsi_futures()
+    asia = fetch_asia_peers()
+    if asia:
+        result["asia_peers"] = asia
+    fx = fetch_dollar_and_cnh()
+    if "error" in fx:
+        result["errors"].append(f"fx: {fx['error']}")
+    else:
+        result["fx"] = fx
+
+    # Semiconductor index via Sina daily history (free, no key).
+    try:
+        import akshare as ak
+        for name, symbol, unit in GLOBAL_SINA_DAILY:
+            df = ak.index_us_stock_sina(symbol=symbol)
+            if df is not None and len(df) >= 2:
+                last = df.iloc[-1]
+                prev = df.iloc[-2]
+                close, old = float(last["close"]), float(prev["close"])
+                pct = round((close / old - 1) * 100, 2) if old else 0.0
+                result["indices"].append({
+                    "name": name, "price": round(close, 2), "pct": pct,
+                    "time": str(last["date"]), "unit": unit,
+                })
+    except Exception as exc:  # noqa: BLE001
+        result["errors"].append(f"sox: {exc}")
+
+    # US/CN treasury yields via akshare (daily close; US row is usually one day behind at 08:00 CST).
+    try:
+        import akshare as ak  # lazy import; only needed for the bond block
+        df = ak.bond_zh_us_rate(start_date=(datetime.now(CST) - timedelta(days=40)).strftime("%Y%m%d"))
+        if df is not None and len(df):
+            df = df.dropna(subset=["日期"])
+            row = df.iloc[-1].to_dict()
+            # US yields are often blank on the latest row (published a day later), so take the
+            # last non-null value and its previous non-null value per series.
+            def pair(column: str):
+                series = df[column].dropna().tolist()
+                if not series:
+                    return None, None, None
+                cur = float(series[-1])
+                old = float(series[-2]) if len(series) > 1 else None
+                change = None if old is None else round((cur - old) * 100, 1)
+                return round(cur, 3), change, None
+            us10, us10_chg, _ = pair("美国国债收益率10年")
+            us2, us2_chg, _ = pair("美国国债收益率2年")
+            us30, us30_chg, _ = pair("美国国债收益率30年")
+            cn10, cn10_chg, _ = pair("中国国债收益率10年")
+            spread, spread_chg, _ = pair("美国国债收益率10年-2年")
+            # Which calendar date the US series ends on
+            us_dates = df.dropna(subset=["美国国债收益率10年"])["日期"].tolist()
+            us_date = str(us_dates[-1]) if us_dates else None
+            result["bonds"] = {
+                "date": str(row.get("日期")),
+                "us_date": us_date,
+                "us10": us10, "us10_chg": us10_chg,
+                "us2": us2, "us2_chg": us2_chg,
+                "us30": us30, "us30_chg": us30_chg,
+                "us_spread_10_2": spread, "us_spread_chg": spread_chg,
+                "cn10": cn10, "cn10_chg": cn10_chg,
+            }
+    except Exception as exc:  # noqa: BLE001
+        result["errors"].append(f"bonds: {exc}")
+    return result
+
+
+# ---------------------------------------------------------------- news
+
+def _clean_text(text: str) -> str:
+    text = re.sub(r"<[^>]+>", "", str(text or ""))
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+def _news_key(text: str) -> str:
+    norm = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", text)[:40]
+    return hashlib.md5(norm.encode("utf-8")).hexdigest()
+
+
+def fetch_sina(limit: int = 50) -> list[dict]:
+    items = []
+    for page in range(1, 3):
+        q = urllib.parse.urlencode({
+            "page": str(page), "page_size": "50", "zhibo_id": "152",
+            "tag_id": "0", "type": "0", "dire": "f", "dpc": "1",
+        })
+        data = get_json("https://zhibo.sina.com.cn/api/zhibo/feed?" + q,
+                        {"Referer": "https://finance.sina.com.cn/7x24/"})
+        feed = ((data.get("result") or {}).get("data") or {}).get("feed") or {}
+        for row in feed.get("list") or []:
+            text = _clean_text(row.get("rich_text"))
+            if not text:
+                continue
+            items.append({
+                "source": "新浪7x24",
+                "time": str(row.get("create_time") or ""),
+                "text": text,
+                "tags": [t.get("name") for t in (row.get("tag") or []) if isinstance(t, dict)],
+            })
+        time.sleep(0.3)
+    return items[:limit]
+
+
+def fetch_wallstreetcn(limit: int = 80) -> list[dict]:
+    items = []
+    for channel in ("a-stock-channel", "global-channel"):
+        q = urllib.parse.urlencode({"channel": channel, "client": "pc", "limit": "50"})
+        data = get_json("https://api-one-wscn.awtmt.com/apiv1/content/lives?" + q,
+                        {"Referer": "https://wallstreetcn.com/"})
+        for row in ((data.get("data") or {}).get("items") or []):
+            text = _clean_text(row.get("content_text") or row.get("title"))
+            if not text:
+                continue
+            ts = row.get("display_time")
+            items.append({
+                "source": "华尔街见闻",
+                "time": datetime.fromtimestamp(int(ts), CST).strftime("%Y-%m-%d %H:%M") if ts else "",
+                "text": text,
+                "tags": list(row.get("channels") or [])[:2],
+            })
+    return items[:limit]
+
+
+def _cls_sign(params: dict) -> str:
+    query = "&".join(f"{k}={v}" for k, v in sorted(params.items()))
+    return hashlib.md5(hashlib.sha1(query.encode()).hexdigest().encode()).hexdigest()
+
+
+def fetch_cls(limit: int = 50) -> list[dict]:
+    params = {"appName": "CailianpressWeb", "os": "web", "sv": "7.7.5", "rn": "50"}
+    params["sign"] = _cls_sign(params)
+    data = get_json("https://www.cls.cn/v1/roll/get_roll_list?" + urllib.parse.urlencode(params),
+                    {"Referer": "https://www.cls.cn/telegraph"})
+    items = []
+    for row in ((data.get("data") or {}).get("roll_data") or []):
+        text = _clean_text(row.get("title") + " " + row.get("content")) if row.get("title") else _clean_text(row.get("content"))
+        if not text:
+            continue
+        subjects = [s.get("subject_name") for s in (row.get("subjects") or []) if isinstance(s, dict)]
+        ts = row.get("ctime")
+        items.append({
+            "source": "财联社",
+            "time": datetime.fromtimestamp(int(ts), CST).strftime("%Y-%m-%d %H:%M") if ts else "",
+            "text": text,
+            "tags": subjects[:3],
+        })
+    return items[:limit]
+
+
+def _is_older(ts: str, cutoff: datetime) -> bool:
+    """True when ts (YYYY-MM-DD HH:MM or YYYY-MM-DD) is before cutoff."""
+    if not ts:
+        return False
+    try:
+        parsed = datetime.strptime(ts[:16], "%Y-%m-%d %H:%M").replace(tzinfo=CST)
+    except ValueError:
+        try:
+            parsed = datetime.strptime(ts[:10], "%Y-%m-%d").replace(tzinfo=CST)
+        except ValueError:
+            return False
+    return parsed < cutoff
+
+
+def fetch_gov_policy(limit: int = 30) -> list[dict]:
+    """First-hand policy headlines from the State Council (gov.cn) RSS."""
+    raw = http("https://www.gov.cn/pushinfo/v150203/rss.xml", timeout=20).decode("utf-8", "replace")
+    items = []
+    for block in re.findall(r"<item>(.*?)</item>", raw, flags=re.S)[:limit * 2]:
+        title = _clean_text(re.search(r"<title>(.*?)</title>", block, flags=re.S).group(1) if re.search(r"<title>(.*?)</title>", block, flags=re.S) else "")
+        link = re.search(r"<link>(.*?)</link>", block, flags=re.S)
+        pub = re.search(r"<pubDate>(.*?)</pubDate>", block, flags=re.S)
+        if not title:
+            continue
+        ts = ""
+        if pub:
+            try:
+                from email.utils import parsedate_to_datetime
+                # gov.cn labels Beijing local time as GMT; read it as-is to avoid +8h drift.
+                ts = parsedate_to_datetime(pub.group(1)).strftime("%Y-%m-%d %H:%M")
+            except Exception:  # noqa: BLE001
+                ts = pub.group(1)
+        items.append({
+            "source": "中国政府网",
+            "time": ts,
+            "text": title,
+            "url": link.group(1).strip() if link else "",
+            "tags": ["政策"],
+        })
+    return items
+
+
+def fetch_news(since: datetime | None = None, policy_since: datetime | None = None) -> dict:
+    """Return deduped news list within time window and per-source error notes."""
+    out, errors = [], []
+    for name, fn in (("sina", fetch_sina), ("wallstreetcn", fetch_wallstreetcn),
+                     ("cls", fetch_cls), ("gov", fetch_gov_policy)):
+        try:
+            out.extend(fn())
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{name}: {exc}")
+    if policy_since:
+        # State Council RSS keeps older items; only keep policies inside the recent window.
+        out = [it for it in out
+               if not (it.get("source") == "中国政府网" and _is_older(it.get("time", ""), policy_since))]
+    deduped, seen = [], set()
+    for item in out:
+        key = _news_key(item["text"])
+        if key in seen:
+            continue
+        seen.add(key)
+        if since and item["time"]:
+            try:
+                ts = datetime.strptime(item["time"], "%Y-%m-%d %H:%M").replace(tzinfo=CST)
+                if ts < since:
+                    continue
+            except ValueError:
+                pass
+        deduped.append(item)
+    deduped.sort(key=lambda it: it["time"], reverse=True)
+    return {"items": deduped, "errors": errors}

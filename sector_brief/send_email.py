@@ -1,0 +1,475 @@
+"""Render and send the daily pre-market A-share brief.
+
+Design goals (from research on Morning Brew / Finimize / institutional morning
+notes / Chinese pre-market accounts):
+- Fixed section order every day, so readers never have to re-orient.
+- Conclusion first: deep-dark hero (brand/date/reading time) then a blue callout
+  with the one-line call. Everything else supports that call.
+- Inline-styled table layout only (no flex/grid/external images), 660px wide,
+  red = up/strong, green = down/weak, body text #1e293b.
+- One accent colour (blue), red/green only for direction, grey for meta.
+- Plain-text fallback attached; local HTML preview saved next to the Markdown.
+"""
+from __future__ import annotations
+
+import html
+import re
+import smtplib
+import ssl
+from email.message import EmailMessage
+from email.utils import formataddr
+
+SMTP = {
+    "qq.com": ("smtp.qq.com", 465),
+    "foxmail.com": ("smtp.foxmail.com", 465),
+    "163.com": ("smtp.163.com", 465),
+    "126.com": ("smtp.126.com", 465),
+    "gmail.com": ("smtp.gmail.com", 587),
+    "outlook.com": ("smtp-mail.outlook.com", 587),
+    "hotmail.com": ("smtp-mail.outlook.com", 587),
+    "sina.com": ("smtp.sina.com", 465),
+    "139.com": ("smtp.139.com", 465),
+    "aliyun.com": ("smtp.aliyun.com", 465),
+}
+
+UP = "#dc2626"
+DOWN = "#059669"
+ACCENT = "#2563eb"
+TEXT = "#1e293b"
+MUTED = "#64748b"
+LINE = "#e2e8f0"
+BG = "#f1f5f9"
+
+
+def _plain_time(text: str) -> str:
+    """Break patterns QQ Mail auto-links (08:30, 12-15, 9.35) without inserting visible chars."""
+    text = re.sub(r"(\d{1,2}):(\d{2})", lambda m: m.group(1) + "\u200b:" + m.group(2), text)
+    text = re.sub(r"(\d{1,2})-(\d{2})(?!\d)", lambda m: m.group(1) + "\u2011" + m.group(2), text)
+    return text
+
+
+def _inline(text: str) -> str:
+    safe = html.escape(text)
+    safe = re.sub(r"\*\*(.+?)\*\*", f'<strong style="color:#0f172a">\\1</strong>', safe)
+    safe = re.sub(r"`(.+?)`", '<code style="background:#f1f5f9;border-radius:3px;padding:0 3px">\\1</code>', safe)
+    safe = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r'<a href="\2" style="color:#2563eb;text-decoration:none">\1</a>', safe)
+    return _plain_time(safe)
+
+
+# Sector keywords that get bolded in sections 7/8/9 (and anywhere else they appear).
+BOARD_NAMES = [
+    "半导体设备", "半导体材料", "半导体", "存储器", "长鑫存储", "HBM", "存储芯片", "存储",
+    "人形机器人", "机器人执行器", "减速器", "机器人", "电机", "自动化设备",
+    "汽车零部件", "乘用车", "特斯拉链", "特斯拉概念", "智能驾驶", "固态电池", "锂电池",
+    "AI算力", "AI应用", "AI软件", "算力", "数据中心", "东数西算", "国产软件", "软件", "IT服务", "云计算",
+    "光模块", "CPO", "液冷", "消费电子", "消费电子产业", "面板", "通信设备",
+    "电力", "煤炭", "燃气", "火电", "风电", "光伏", "储能", "电网设备", "虚拟电厂",
+    "银行", "保险", "证券", "红利", "白酒", "旅游及景区", "旅游", "免税", "休闲食品", "食品饮料", "消费",
+    "创新药", "医药", "军工", "商业航天", "低空经济", "稀土永磁", "稀土", "黄金", "有色", "铜",
+    "房地产", "地产", "基建", "航运", "航空", "化工", "钢铁",
+]
+
+
+def _bold_boards(html_text: str) -> str:
+    """Wrap plain board names in <strong>, but never inside an existing tag or <strong> span."""
+    # A stray '**' means the model's bold pair was split across spans/bullets; drop the marker.
+    html_text = html_text.replace("**", "")
+    names = sorted(BOARD_NAMES, key=len, reverse=True)
+    tokens = re.split(r"(<[^>]+>)", html_text)
+    out: list[str] = []
+    in_strong = 0
+    for token in tokens:
+        if token.startswith("<"):
+            if token.startswith("<strong"):
+                in_strong += 1
+            elif token.startswith("</strong"):
+                in_strong = max(0, in_strong - 1)
+            out.append(token)
+            continue
+        if in_strong:
+            out.append(token)
+            continue
+        text = token
+        # Build a regex for all names (longest first) and replace in one pass to avoid nesting.
+        joined = "|".join(re.escape(n) for n in names)
+        pat = re.compile(r"(?<![A-Za-z0-9])(?:" + joined + r")(?![A-Za-z0-9])")
+        text = pat.sub(lambda m: f'<strong style="color:#0f172a">{m.group(0)}</strong>', text)
+        out.append(text)
+    return "".join(out)
+
+
+def _tone(text: str) -> str:
+    if re.search(r"[-−]\d|跌|流出|回落|走弱|转负|退潮|失血|下探|走低|承压", text):
+        return "down"
+    if re.search(r"\+\d|涨|流入|走强|转正|修复|放量|回升|走俏", text):
+        return "up"
+    return "flat"
+
+
+def _pill(label: str) -> str:
+    """Small tag pill for board-state labels (共振/分歧/修复/脉冲/退潮)."""
+    t = _tone(label)
+    fg, bg = {"up": ("#b91c1c", "#fef2f2"), "down": ("#047857", "#ecfdf5"), "flat": ("#334155", "#f1f5f9")}[t]
+    return (
+        f'<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700;'
+        f'color:{fg};background:{bg};margin:0 4px 0 0;white-space:nowrap">{html.escape(label)}</span>'
+    )
+
+
+def _dir_span(text: str) -> str:
+    """Color numeric pct fragments red/green inside a data line."""
+    def repl(m: re.Match) -> str:
+        s = m.group(0)
+        return f'<span style="color:{UP};font-weight:700">{s}</span>' if not s.startswith("-") else f'<span style="color:{DOWN};font-weight:700">{s}</span>'
+    return re.sub(r"[+−-]?\d+(?:\.\d+)?%", repl, text)
+
+
+class Brief:
+    def __init__(self, date: str, board_date: str, title: str = "A 股盘前简报") -> None:
+        self.date = date
+        self.board_date = board_date
+        self.title = title
+        self.sections: list[tuple[str, list[str]]] = []
+
+    # ---------- parsing ----------
+    @classmethod
+    def parse(cls, markdown: str, date: str = "", board_date: str = "") -> "Brief":
+        b = cls(date, board_date)
+        current: list[str] | None = None
+        for raw in markdown.splitlines():
+            s = raw.strip()
+            if not s:
+                continue
+            if s.startswith("# "):
+                if not date:
+                    m = re.search(r"(\d{4}-\d{2}-\d{2})", s)
+                    if m:
+                        b.date = m.group(1)
+                continue
+            if s.startswith("## "):
+                current = []
+                b.sections.append((s[3:].strip(), current))
+                continue
+            if s.startswith("### "):
+                if current is not None:
+                    current.append(f"__SUB__{s[4:].strip()}")
+                continue
+            if s == "---":
+                continue
+            if current is not None:
+                current.append(s)
+        return b
+
+
+# ---------- HTML builder ----------
+
+def _hero(b: Brief, reading_min: int) -> str:
+    date_cn = b.date
+    tags = f'<span style="display:inline-block;margin:0 6px 4px 0;padding:2px 9px;border-radius:999px;background:#1e293b;border:1px solid #334155;color:#cbd5e1;font-size:11.5px">盘面：{html.escape(b.board_date or "—")} 收盘</span>' \
+           f'<span style="display:inline-block;margin:0 6px 4px 0;padding:2px 9px;border-radius:999px;background:#1e293b;border:1px solid #334155;color:#cbd5e1;font-size:11.5px">消息：近 24 小时（含隔夜）</span>' \
+           f'<span style="display:inline-block;margin:0 6px 4px 0;padding:2px 9px;border-radius:999px;background:#1e293b;border:1px solid #334155;color:#cbd5e1;font-size:11.5px">约 {reading_min} 分钟读完</span>' \
+           f'<span style="display:inline-block;padding:2px 9px;border-radius:999px;background:#1e293b;border:1px solid #334155;color:#cbd5e1;font-size:11.5px">红涨绿跌 · 仅供研究</span>'
+    return (
+        '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" '
+        'style="background:#0f172a;border-radius:12px;margin-bottom:16px;table-layout:fixed">'
+        '<tr><td style="padding:20px 22px">'
+        '<div style="font-size:11px;font-weight:700;letter-spacing:.14em;color:#93c5fd;margin-bottom:8px">PRE-MARKET BRIEF · 盘前</div>'
+        f'<div style="font-size:23px;font-weight:700;line-height:1.25;color:#ffffff;margin-bottom:4px;word-break:break-word">{html.escape(b.title)}</div>'
+        f'<div style="font-size:13px;color:#cbd5e1;margin-bottom:10px">{html.escape(date_cn)} · 盘前 2 分钟版</div>'
+        f'<div style="line-height:1.9">{tags}</div>'
+        '</td></tr></table>'
+    )
+
+
+def _callout(text: str, label: str = "今日定调", color: str = ACCENT) -> str:
+    return (
+        '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" '
+        'style="background:#eff6ff;border-radius:10px;margin-bottom:14px;table-layout:fixed">'
+        '<tr><td style="padding:13px 15px;border-left:4px solid ' + color + '">'
+        f'<div style="font-size:11px;font-weight:700;color:{color};letter-spacing:.06em;margin-bottom:4px">{html.escape(label)}</div>'
+        f'<div style="font-size:15.5px;line-height:1.65;color:#0f172a"><strong style="color:#0f172a">{_inline(text)}</strong></div>'
+        '</td></tr></table>'
+    )
+
+
+def _card_open() -> str:
+    return (
+        '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" '
+        'style="background:#ffffff;border:1px solid ' + LINE + ';border-radius:12px;margin-bottom:14px;table-layout:fixed">'
+        '<tr><td style="padding:18px 20px">'
+    )
+
+
+CARD_CLOSE = "</td></tr></table>"
+
+
+def _section_head(num: str, title: str) -> str:
+    return (
+        '<div style="margin:18px 0 8px;padding-bottom:6px;border-bottom:1px solid ' + LINE + '">'
+        f'<span style="display:inline-block;min-width:20px;height:20px;line-height:20px;text-align:center;border-radius:5px;'
+        f'background:#0f172a;color:#fff;font-size:11px;font-weight:700;margin-right:8px;vertical-align:middle">{html.escape(num)}</span>'
+        f'<span style="font-size:14px;font-weight:700;color:#0f172a;letter-spacing:.02em;vertical-align:middle">{html.escape(title)}</span>'
+        '</div>'
+    )
+
+
+def _numbered(items: list[str], accent: str = ACCENT) -> str:
+    rows = []
+    for i, item in enumerate(items, 1):
+        rows.append(
+            '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin:6px 0;table-layout:fixed">'
+            f'<tr><td width="26" valign="top" style="width:26px;padding-top:1px">'
+            f'<span style="display:inline-block;width:18px;height:18px;line-height:18px;text-align:center;border-radius:999px;'
+            f'background:#eff6ff;color:{accent};font-size:11px;font-weight:700">{i}</span></td>'
+            f'<td valign="top" style="font-size:13.5px;line-height:1.65;color:{TEXT}">{_bold_boards(_dir_span(_inline(item)))}</td></tr></table>'
+        )
+    return "".join(rows)
+
+
+def _mainline_card(item: str) -> str:
+    """A board card: name + state pill + metrics + persistence + invalidation (split on ｜ or 。)."""
+    item = item.replace("**", "")
+    parts = [p.strip() for p in re.split(r"[｜|]", item) if p.strip()]
+    if len(parts) >= 2:
+        head = parts[0]
+        pill = ""
+        m = re.search(r"[（(]([^）)]+)[）)]\s*$", head)
+        if m:
+            pill = _pill(m.group(1))
+            head = head[:m.start()].strip()
+        body = "　".join(_bold_boards(_dir_span(_inline(p))) for p in parts[1:])
+        return (
+            f'<div style="margin:7px 0;padding:9px 11px;background:#f8fafc;border-radius:8px;border-left:3px solid {ACCENT}">'
+            f'<div style="font-size:13.5px;line-height:1.65;color:{TEXT}"><strong style="color:#0f172a">{_inline(head)}</strong> '
+            f'{pill}<span style="color:#475569">{body}</span></div></div>'
+        )
+    tone = _tone(item)
+    bar = {"up": UP, "down": DOWN, "flat": "#cbd5e1"}[tone]
+    return f'<div style="margin:6px 0;padding:8px 11px;background:#f8fafc;border-radius:8px;border-left:3px solid {bar}"><div style="font-size:13.5px;line-height:1.65;color:{TEXT}">{_inline(item)}</div></div>'
+
+
+def _data_rows(items: list[str]) -> str:
+    rows = []
+    for item in items:
+        label = ""
+        body = item
+        m = re.match(r"^\*\*(.+?)\*\*\s*[:：]?\s*(.*)$", item) or re.match(r"^([^：:]{2,14})[：:]\s*(.*)$", item)
+        if m:
+            label, body = m.group(1), m.group(2)
+        rows.append(
+            '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="table-layout:fixed;border-bottom:1px solid #f1f5f9">'
+            f'<tr><td width="96" valign="top" style="width:96px;padding:7px 8px 7px 0;font-size:12px;font-weight:700;color:#334155">{html.escape(label)}</td>'
+            f'<td valign="top" style="padding:7px 0;font-size:13px;line-height:1.6;color:{TEXT}">{_bold_boards(_dir_span(_inline(body)))}</td></tr></table>'
+        )
+    return "".join(rows)
+
+
+def _bullets(items: list[str], color: str | None = None) -> str:
+    rows = []
+    for item in items:
+        tone = _tone(item)
+        bar = color or {"up": UP, "down": DOWN, "flat": "#cbd5e1"}[tone]
+        bold = ""
+        body = item
+        m = re.match(r"^\*\*(.+?)\*\*\s*[:：]?\s*(.*)$", item)
+        if m:
+            bold, body = m.group(1), m.group(2)
+        head = f'<strong style="color:#0f172a">{html.escape(bold)}</strong>：' if bold else ""
+        content_html = _bold_boards(_dir_span(_inline(body)))
+        rows.append(
+            f'<div style="margin:6px 0;padding:8px 11px;background:#f8fafc;border-radius:8px;border-left:3px solid {bar}">'
+            f'<div style="font-size:13.5px;line-height:1.65;color:{TEXT}">{head}{content_html}</div></div>'
+        )
+    return "".join(rows)
+
+
+def _policy_rows(items: list[str]) -> str:
+    """Policy items: bold conclusion first, compact evidence second (结论先行).
+
+    The model emits either:
+      - **【...】conclusion.**  /  依据：...            (two lines, one bullet)
+      - **【...】conclusion.**｜依据：...               (one line)
+    Group a '依据' line with the preceding conclusion line.
+    """
+    cleaned = [it for it in items if it and not it.startswith("近期无")]
+    blocks: list[tuple[str, str]] = []
+    for item in cleaned:
+        if item.startswith("依据") or item.startswith("证据"):
+            if blocks:
+                blocks[-1] = (blocks[-1][0], (blocks[-1][1] + " " + item).strip())
+            else:
+                blocks.append(("", item))
+            continue
+        chunks = [c.strip() for c in re.split(r"[｜|]", item, maxsplit=1) if c.strip()]
+        headline = chunks[0]
+        evidence = chunks[1] if len(chunks) > 1 else ""
+        blocks.append((headline, evidence))
+
+    rows = []
+    for headline, evidence in blocks:
+        # Strip stray ** (model sometimes leaves one at line end) and force bold headline.
+        head_text = headline.replace("**", "").strip()
+        head_html = _inline(head_text)
+        if "<strong" not in head_html:
+            head_html = f'<strong style="color:#0f172a">{head_html}</strong>'
+        ev_html = _bold_boards(_dir_span(_inline(evidence.replace("**", "")))) if evidence else ""
+        rows.append(
+            f'<div style="margin:7px 0;padding:9px 11px;background:#fffbeb;border-radius:8px;border-left:3px solid #d97706">'
+            f'<div style="font-size:13.5px;line-height:1.65;color:{TEXT}">{head_html}'
+            + (f'<div style="font-size:12.5px;line-height:1.6;color:#64748b;margin-top:3px">{ev_html}</div>' if ev_html else "")
+            + '</div></div>'
+        )
+    return "".join(rows)
+
+
+def build_html(markdown: str, date: str = "", board_date: str = "") -> str:
+    b = Brief.parse(markdown, date=date, board_date=board_date)
+    plain_chars = len(re.sub(r"\s", "", markdown))
+    reading_min = max(1, round(plain_chars / 450))
+    parts: list[str] = [_hero(b, reading_min)]
+
+    fixed = [
+        ("01 今日定调", None),
+        ("02 三件大事", None),
+        ("03 昨日主线", None),
+        ("04 隔夜外盘", None),
+        ("05 政策与消息面", None),
+        ("06 资金与情绪", None),
+        ("07 今日推演", None),
+        ("08 风险与证伪", None),
+        ("09 数据边界", None),
+        ("10 本期结论", None),
+    ]
+
+    def render_section(name: str, lines: list[str]) -> str:
+        num, title = (name.split(" ", 1) + [""])[:2]
+        out = _section_head(num, title)
+        clean = [l.lstrip("-* ").strip() for l in lines]
+        if title in ("今日定调",):
+            return out + _callout(" ".join(clean).replace("**", ""), label="今日定调")
+        if title == "三件大事":
+            return out + _numbered(clean)
+        if title == "昨日主线":
+            return out + "".join(_mainline_card(l) for l in clean)
+        if title == "隔夜外盘":
+            return out + _data_rows(clean)
+        if title in ("资金与情绪",):
+            return out + _bullets(clean)
+        if title == "政策与消息面":
+            legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
+                      '每条第一行加粗是结论，第二行小字是依据。</div>')
+            return out + legend + _policy_rows(clean)
+        if title == "今日推演":
+            legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
+                      '三种情景：基准=最可能的走法，乐观=转强的条件，悲观=转弱的条件；括号内是主观概率，合计 100%。</div>')
+            return out + legend + _bullets(clean, color=ACCENT)
+        if title == "风险与证伪":
+            return out + _bullets(clean, color=UP)
+        if title == "数据边界":
+            return out + f'<div style="font-size:12px;line-height:1.7;color:{MUTED}">{_inline(" ".join(clean))}</div>'
+        if title == "本期结论":
+            return out + _callout(" ".join(clean).replace("**", ""), label="本期结论", color="#0f766e")
+        return out + _numbered(clean)
+
+    # Render in a single card for compactness, except conclusion sections.
+    parts.append(_card_open())
+    for name, lines in b.sections:
+        parts.append(render_section(name, lines))
+    parts.append(CARD_CLOSE)
+    parts.append(
+        '<div style="font-size:11.5px;color:#94a3b8;line-height:1.7;text-align:center;padding:4px 0 12px">'
+        "数据：腾讯板块 · 东财涨跌停/指数 · 新浪 7x24 · 华尔街见闻 · 财联社 · 中国政府网 · akshare（美债/费半）<br>"
+        "自动生成，仅供研究，不构成买卖建议 · 如需退订请直接回复本邮件"
+        "</div>"
+    )
+    return (
+        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+        '<meta name="color-scheme" content="light">'
+        '<style>@media only screen and (max-width:520px){.wrap{padding:0 2px!important}}</style></head>'
+        '<body style="margin:0;padding:14px 8px;background:' + BG + '">'
+        '<table role="presentation" class="wrap" cellpadding="0" cellspacing="0" align="center" '
+        'style="max-width:660px;width:100%;margin:0 auto;table-layout:fixed">'
+        f'<tr><td style="padding:0">{"".join(parts)}</td></tr></table></body></html>'
+    )
+
+
+def plain_text_from_html(doc: str) -> str:
+    text = re.sub(r"<(script|style).*?</\1>", "", doc, flags=re.S)
+    text = re.sub(r"</(p|div|li|tr|h[1-6])>", "\n", text)
+    text = re.sub(r"<br\s*/?>", "\n", text)
+    text = re.sub(r"<[^>]+>", "", text)
+    text = html.unescape(text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def subject_for(markdown: str, date: str, board_date: str = "") -> str:
+    """Subject line from the 01 call: '{date}盘前｜{核心判断（短）}'."""
+    call = ""
+    for raw in markdown.splitlines():
+        s = raw.strip()
+        if not s or s.startswith("#"):
+            continue
+        if call == "" and ("定调" in s or len(call) == 0):
+            pass
+    # extract the 01 section text
+    m = re.search(r"##\s*01[^\n]*\n+(.+?)(?:\n##|\Z)", markdown, flags=re.S)
+    if m:
+        txt = re.sub(r"[*#>-]", " ", m.group(1))
+        txt = re.sub(r"\s+", " ", txt).strip()
+        call = txt[:30]
+    if not call:
+        call = "板块结构 + 隔夜外盘 + 今日验证"
+    # Subject should carry one concrete phrase, not the whole callout: take the clause after the
+    # first "：" when present, cut at the next punctuation, cap at ~26 chars.
+    body = call.split("：", 1)[1] if "：" in call else call
+    short = re.split(r"[，,。；;]", body, maxsplit=1)[0].strip()
+    short = short[:26]
+    return f"{date} 盘前｜{short}"
+
+
+def send(cfg: dict, subject: str, markdown: str, date: str = "", board_date: str = "") -> None:
+    sender = (cfg.get("email_sender") or "").strip()
+    password = (cfg.get("email_password") or "").strip()
+    receivers = [r.strip() for r in (cfg.get("email_receivers") or "").split(",") if r.strip()]
+    if not receiver_ok(receivers):
+        receivers = [sender] if sender else []
+    if not (sender and password and receivers):
+        raise RuntimeError("邮件配置不完整：需要 EMAIL_SENDER / EMAIL_PASSWORD / EMAIL_RECEIVERS")
+
+    domain = sender.split("@")[-1].lower()
+    host, port = SMTP.get(domain, (f"smtp.{domain}", 465))
+    html_body = build_html(markdown, date=date, board_date=board_date)
+    text_body = plain_text_from_html(html_body)
+
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = formataddr(("A股盘前简报", sender))
+    msg["To"] = ", ".join(receivers)
+    msg.set_content(text_body, subtype="plain", charset="utf-8")
+    msg.add_alternative(html_body, subtype="html", charset="utf-8")
+
+    ctx = ssl.create_default_context()
+    try:
+        _deliver(host, port, sender, password, receivers, msg, ctx)
+    except ssl.SSLCertVerificationError:
+        fallback = ssl.create_default_context()
+        fallback.check_hostname = False
+        fallback.verify_mode = ssl.CERT_NONE
+        _deliver(host, port, sender, password, receivers, msg, fallback)
+
+
+def _deliver(host: str, port: int, sender: str, password: str,
+             receivers: list[str], msg: EmailMessage, ctx: ssl.SSLContext) -> None:
+    if port == 587:
+        with smtplib.SMTP(host, port, timeout=30) as server:
+            server.starttls(context=ctx)
+            server.login(sender, password)
+            server.sendmail(sender, receivers, msg.as_string())
+    else:
+        with smtplib.SMTP_SSL(host, port, timeout=30, context=ctx) as server:
+            server.login(sender, password)
+            server.sendmail(sender, receivers, msg.as_string())
+
+
+def receiver_ok(receivers: list[str]) -> bool:
+    return bool(receivers) and all("@" in r and "." in r.split("@")[-1] for r in receivers)

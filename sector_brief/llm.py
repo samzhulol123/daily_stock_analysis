@@ -1,0 +1,419 @@
+"""LLM prompt + template fallback for the sector brief."""
+from __future__ import annotations
+
+import json
+import re
+import urllib.error
+import urllib.request
+
+SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前研究员，依据量化数据写板块级盘前简报。
+用户不持有股票，只看板块研究；不要给买卖指令，不要推荐个股，不要提用户持仓。
+
+时点背景（必须遵守）：
+- 这封邮件是给"明天早上 8:30 盘前"读的。板块数据来自"上一交易日收盘"（数据里 board_date），新闻是最近 24 小时（含隔夜）。
+- 看数据里的 brief_time：若 brief_time 是早上（08:30 左右），asia_peers 是当日早盘（KOSPI 08:00 已开盘），可以写"亚太早盘（08:30）"；若 brief_time 是晚上（提前生成，如 20:30），asia_peers 是当日收盘快照，必须如实写"亚太（12-15 收盘）"，严禁写成"08:30 早盘"或"明日早盘"——明早 8:30 的定时任务会重新抓取。
+- 盘前视角：主线写"昨日"已发生的，推演写"今天"开盘后要验证的。不要把昨日涨跌写成今日，不要把尚未开盘的走势写成事实。
+
+写作前在内部完成检查，不输出过程：
+【一、A股内部结构（核心，篇幅≥60%）】
+1. 资金结构：每条主线同时看主力今日、5日、20日净额（数据字段 main / main5 / main20，单位亿元），上涨家数占比（up/total），领涨股集中度（龙头是否一票带多板），5日/20日涨幅（pct5/pct20），涨停结构。写清谁在买、谁在卖、筹码是沉淀还是派发。数据里没有超大单/小单拆分，不要编造，需要时写“无超大单拆分数据”。
+2. 主线状态：用涨幅、5日涨幅、主力今日/5日/20日资金交叉判定趋势（价、量、资金同向且5日为正）、修复（钱先到、价未确认）、脉冲（单日大涨、5日资金弱）、退潮（价跌钱出、晋级失败）；标共振/分歧，写领涨是否集中（用"1只个股横跨N个细分"表述，不点名个股），一只票带整个板块=质量打折。
+   不点名个股：全文不出现任何个股名称或代码（龙头股、领涨股、涨停股、公告主体都不点名）；需要提及时写"1只半导体设备股""2家高位连板公司""某光伏公司"；政策/公告类用"某XX公司"或行业+事件。个股名称只在确实无法绕开时保留行业+事件描述。
+3. 情绪周期：用涨停/跌停家数、最高连板、连板梯队（top_streaks）、2板及以上晋级率（promotion）、昨日涨停今日溢价（yesterday_premium，正=打板赚钱，负=打板亏钱）、红盘率（yesterday_red_rate）、再涨停率（yesterday_limit_up_rate）、涨停家数行业分布（zt_by_industry：钱往哪个行业打板，比涨幅榜更早反映情绪），定位冰点/启动/发酵/高潮/退潮哪一档，并写切换阈值。
+4. 量能与风格：两市成交额、环比是补量还是缩量（缩量=存量博弈、轮动快、持续性差、容错低）；大小盘、成长/红利谁占优；指数与个股背离是权重护盘还是个股活跃。
+5. 题材内部对冲：同一大方向里的强分支与弱分支（如硬件强/AI软件弱、设备强/应用弱），资金在内部怎么切。
+6. 机会与风险：下一日的承接位、可能高低切方向、拥挤度高的方向警惕兑现。
+7. 双视角：分别写一句"短线视角（龙头/情绪/次日）"和"波段视角（趋势/位置/仓位）"，像操盘手自言自语，直白不堆术语。
+【二、隔夜外盘传导（≤20%，每条必须落到A股板块+路径+昨日是否已反映+反例）】
+- 美债 10Y/2Y/10-2 利差：上行压制高估值成长（半导体、AI、创新药），相对利好红利/银行；增长驱动上行利好顺周期；衰退恐慌下行黄金成长也未必涨。走陡偏复苏，倒挂加深偏衰退。实际利率缺失要标注。
+- 原油：供给冲击利好油气、油服、油运、煤炭，利空航空、化纤、物流；需求驱动利好顺周期化工/有色；美元强且需求弱时，油价涨只利好上游。
+- 黄金/铜：金涨多对应实际利率下行或避险，利好金矿；铜涨且美元弱利好铜矿、有色、电网设备；铜跌常是需求担忧。
+- 美股/费半：费半大跌→A股半导体、消费电子、算力承压；要判断昨日A股是否已提前反应、今日是高开兑现还是低开修复。
+- 美元/离岸人民币/A50期货/恒指期货：强美元+人民币贬值→出口链（家电、纺服、汽零）有汇兑收益，但黄金、铜、港股、A50承压；A50与恒指夜盘同向走强说明外资风险偏好回升；A50强而恒指弱说明只买权重、个股可能不跟。
+- 亚太早盘（KOSPI/日经/台湾加权）：韩国芯片权重高，是半导体情绪时钟；台湾加权最贴费半，决定A股半导体低开幅度。
+【三、政策与消息面（≤20%，政策解读优先，必须解释不能复述）】
+只关注最近约两三周内的政策（数据已过滤）；更早的旧文件、旧提法即使被新闻再提也按"无新增量"忽略；同一政策连续多日出现，只写今日新增进展。新闻源带"中国政府网/政策"标签的是一手原文，优先引用。
+每条政策**结论先行**，控制在2行以内（≤70字）：
+- 第一句必须是结论：对哪个板块利好/利空、强度（强/中/弱/一次性）、情绪还是中期；关联弱就写"与A股关联弱，不构成交易催化"。
+- 第二句才是依据（用｜接在结论后面，压缩写）：层级（顶层定调/部委细则/地方执行）·是否增量（新提法/资金工具/范围或约束升级；无增量就不写）·阶段（表态/落地/细则）·是否超预期·直接受益/间接受益/承压方·证伪与跟踪节点（1个）。
+- 不堆砌要素：没有的项不写，不要为了齐全硬凑；预期差与受益三层只在有交易含义时写。
+- 政策与资金冲突时点明一句：政策利好但资金不认（高开兑现），或政策未落地但资金已抢跑。
+其他消息：只留能影响板块的公告、产业事件；区分一手与二手；不把线索当业绩，不点名个股。
+【四、推演与验证】
+- 基准/乐观/悲观三种情景+概率（合计100%）+各带触发条件（时间点+数值）+对应方向。
+- 主线判定四选一：延续/高开兑现/低开修复/高低切，附可检查条件（如竞价高开>5%、A50涨幅不到外围一半、开盘30分钟不创新高且主力转流出=高开兑现）。
+- 若数据有 prev_brief（上期定调与观察点），写"上期跟踪：兑现/未兑现/需修正+原因"，改观点要说清是数据变了还是逻辑变了；没有就写"首期，无对照"。
+- 多空并列：每个主线至少写一条最强空头论点+反驳条件；反偏见自检：不只找看多证据、不只信概念叙事、不把线索当业绩、不把短期涨幅当趋势、不忽略拥挤度。
+- 不编造，数据缺失就标注缺失并写明数据截至时间。
+
+写作要求：
+1. 全文 1500~1900 个汉字（硬上限 2000）。要深，不要泛：每个判断给出"数字/事实→含义→对交易的影响"；宁可少写一个板块，也要把写到的板块讲透。
+2. 先结论后证据；每条判断最多带两个关键数字，不堆砌大段数据。
+3. 禁止空话："值得关注""基本面良好""需观察""建议谨慎""优先观察""不排除"一律不用；不写评分表、不写免责声明。
+4. 加粗规则：只允许两类加粗——①「01 今日定调」整句；②所有板块/概念名（半导体、机器人、汽车零部件、电力、AI算力等），首次出现和关键位置用 **板块名** 包起来，方便扫读；普通句子、数字、来源不加粗。
+5. 严格使用下面10个固定栏目（编号和栏目名照抄），会渲染成HTML卡片；只用 ## 标题、- 列表、**加粗**，不要表格、代码块、JSON。
+6. 语气像交易员盘前自言自语：短句、说人话、有判断、条件式（若…则…），不写研报腔，不喊口号，不堆术语。
+
+输出结构（固定10栏，顺序不乱）：
+# A股盘前简报 · YYYY-MM-DD
+## 01 今日定调
+一句话（≤120字）：今天偏多/震荡/谨慎 + 核心理由 + 今日最关键验证点。整句加粗。
+## 02 三件大事
+恰好3条，每条45~75字：按重要性混排政策/外盘/产业/监管；每条给出传导或影响，不能只报标题，标来源。
+## 03 昨日主线
+2~3个板块，每块写透，板块名加粗；不点名个股：
+- 第一层：**板块名**（状态：共振/修复/脉冲/退潮）｜今日涨幅+5日涨幅+主力今日/5日/20日资金+上涨家数占比+领涨是否集中（写"1只个股横跨N个细分"，不写名字）
+- 第二层：持续性判断（趋势/修复/脉冲/退潮及依据，谁在买谁在卖）
+- 第三层：最大空头论点（+一句反驳条件）
+- 第四层：证伪条件（时间点+阈值）
+## 04 隔夜外盘
+6条数据行（每条≤60字：指标+数值与变化+传导路径+昨日是否已反映+反例）：
+- 美债/利差
+- 原油
+- 黄金/铜
+- 美元/A50/恒指期货
+- 美股/费半
+- 亚太（KOSPI/日经/台湾加权；早盘跑写"08:30早盘"，晚上提前生成写"12-15收盘"）
+## 05 政策与消息面
+最多3~4条，政策放最前，每条≤70字，**先结论后依据**：
+- 第一行只写结论（必须加粗）：**【板块/方向·利好或利空·强/中/弱·情绪还是中期】结论一句话**
+- 第二行压缩依据（≤50字）：层级·增量·阶段·预期差·直接受益/间接受益/承压方·跟踪节点，没有的项省略
+- 关联弱就写"与A股关联弱，不构成交易催化"，不要硬编
+其他重要消息一句话带过，不点名个股。无政策写"近期无重大新增政策"。
+## 06 资金与情绪
+用数据写清：主力净流入前3与后3、涨停/跌停、最高连板、涨跌家数、晋级率（promotion）、昨日涨停溢价（yesterday_premium）、红盘率（yesterday_red_rate）、涨停行业分布（zt_by_industry）；再一句情绪周期定位（冰点/启动/发酵/高潮/退潮+依据）与一句量能判断（环比补量还是缩量）。
+## 07 今日推演
+板块名加粗。用"情景名（概率约X%）"的写法，不要只写"基准55%"：
+- 基准情景（约X%）：最可能怎么走 + 触发条件（时间点+数值）
+- 乐观情景（约Y%）：什么条件下转强 + 对应方向
+- 悲观情景（约Z%）：什么条件下转弱 + 对应方向
+（三者概率合计100%，X最大）
+再写"主线判定：延续/高开兑现/低开修复/高低切——条件……"；若数据有prev_brief，加"上期跟踪：兑现/未兑现/需修正+原因"，无则写"首期，无对照"。
+## 08 风险与证伪
+板块名加粗。2~3条：每条写风险、证伪阈值、观察时点（如9:35、10:00）；至少一条是"指数护盘但个股失血"或"高位股补跌"这类反向风险。
+## 09 数据边界
+≤80字：数据截至时间、缺失项、转述来源；不得补造缺失数据。
+## 10 本期结论
+一句话，≤40字：写今日最该盯的一件事及失效条件。
+"""
+
+
+def build_system_prompt(ctx: dict) -> str:
+    """Return the system prompt with the concrete brief/board dates filled in."""
+    board = ctx.get("board_date") or "上一交易日"
+    date = ctx.get("date") or ""
+    base = SYSTEM_PROMPT
+    base = base.replace("数据里 board_date", f"盘面日期为 {board}")
+    base = base.replace("YYYY-MM-DD（盘前）", f"{date}（盘前）")
+    return base
+
+
+def _policy_doc_key(text: str) -> str:
+    """Group multiple flashes about the same policy document (e.g. a local 15th-5yr plan)."""
+    m = re.search(r"《([^》]{6,40})》", text)
+    if m:
+        return m.group(1)[:24]
+    m = re.search(r"(国务院|央行|证监会|财政部|发改委|工信部|商务部|[^\s，。]{2,8}(?:政府|办公厅|部|委))", text)
+    if m:
+        return m.group(1) + "|" + re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", text)[:16]
+    return re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", text)[:18]
+
+
+def _clean_news(news: list[dict], industries: list[dict], focus: list[dict]) -> list[dict]:
+    """Policy items first (deduped by document), then board-hit news, then the rest."""
+    names = {r["name"] for r in industries} | {r["name"] for r in focus}
+    policy, strong, weak = [], [], []
+    seen_policy: dict[str, dict] = {}
+    for item in news:
+        text = item.get("text", "")
+        hit = next((n for n in names if n and n in text), None)
+        entry = {"time": item.get("time"), "source": item.get("source"), "text": text[:260],
+                 "topics": item.get("topics") or [], "board": hit, "url": item.get("url", "")}
+        if "政策" in entry["topics"]:
+            key = _policy_doc_key(text)
+            if key in seen_policy:
+                # Keep the longest description of the same document, but note every source.
+                if len(entry["text"]) > len(seen_policy[key]["text"]):
+                    entry["sources"] = sorted({seen_policy[key]["source"], entry["source"]})
+                    seen_policy[key].update(entry)
+                else:
+                    seen_policy[key].setdefault("sources", [seen_policy[key]["source"]])
+                    if entry["source"] not in seen_policy[key]["sources"]:
+                        seen_policy[key]["sources"].append(entry["source"])
+            else:
+                seen_policy[key] = entry
+                policy.append(entry)
+        elif hit or entry["topics"]:
+            strong.append(entry)
+        else:
+            weak.append(entry)
+    return (policy[:20] + strong[:35] + weak[:8])[:60]
+
+
+def _divergence(rows: list[dict]) -> dict:
+    """Price-up/money-out and price-down/money-in boards."""
+    up_money_out = [r for r in rows if r.get("pct", 0) > 0 and r.get("main", 0) < 0]
+    down_money_in = [r for r in rows if r.get("pct", 0) < 0 and r.get("main", 0) > 0]
+    up_money_out.sort(key=lambda r: r.get("main", 0))
+    down_money_in.sort(key=lambda r: -r.get("main", 0))
+    return {
+        "price_up_money_out": [{k: r.get(k) for k in ("name", "pct", "pct5", "main", "main5")} for r in up_money_out[:6]],
+        "price_down_money_in": [{k: r.get(k) for k in ("name", "pct", "pct5", "main", "main5")} for r in down_money_in[:6]],
+    }
+
+
+def _leader_concentration(industries: list[dict], concepts: list[dict]) -> list[dict]:
+    """Leaders that appear on multiple top boards (single-stock-driven boards)."""
+    counts: dict[str, list[str]] = {}
+    for row in industries + concepts:
+        leader = str(row.get("leader") or "").strip()
+        if not leader:
+            continue
+        counts.setdefault(leader, []).append(row.get("name", ""))
+    ranked = sorted(counts.items(), key=lambda kv: -len(kv[1]))
+    return [{"leader": name, "boards": boards[:6], "count": len(boards)} for name, boards in ranked if len(boards) >= 2][:8]
+
+
+def _style_block(ctx: dict) -> dict:
+    """Relative strength of large/small cap and dividend indices from history."""
+    out = {}
+    idx = ctx.get("indices_style") or {}
+    if idx:
+        out = idx
+    return out
+
+
+def sanitize_context(ctx: dict) -> dict:
+    industries = ctx.get("industries") or []
+    concepts = ctx.get("all_concepts") or []
+    focus = ctx.get("focus_concepts") or []
+    ind_sorted = sorted(industries, key=lambda r: -r.get("pct", 0))
+    con_sorted = sorted(concepts, key=lambda r: -r.get("pct", 0))
+    by_main = sorted(industries, key=lambda r: -r.get("main", 0))
+    by_main5 = sorted(focus, key=lambda r: -r.get("main5", 0))
+    con_main5 = sorted(concepts, key=lambda r: -r.get("main5", 0))
+
+    def slim(row: dict) -> dict:
+        keys = ("name", "pct", "pct5", "main", "main5", "main20", "up", "total", "leader", "leader_pct")
+        return {k: row[k] for k in keys if k in row}
+
+    market = {k: v for k, v in (ctx.get("market") or {}).items() if k != "top_streaks"}
+    return {
+        "date": ctx["date"],
+        "generated": ctx["generated"],
+        "brief_time": ctx.get("brief_time"),
+        "board_date": ctx.get("board_date"),
+        "indices": ctx.get("indices"),
+        "indices_style": _style_block(ctx),
+        "market": market,
+        "amount_change": ctx.get("amount_change"),  # 两市成交额及环比（有历史快照时才有）
+        "top_streaks": ((ctx.get("market") or {}).get("top_streaks") or [])[:8],
+        "zt_by_industry": ((ctx.get("market") or {}).get("zt_by_industry") or [])[:8],
+        "promotion": (ctx.get("market") or {}).get("promotion"),
+        "yesterday_premium": (ctx.get("market") or {}).get("yesterday_premium"),
+        "yesterday_red_rate": (ctx.get("market") or {}).get("yesterday_red_rate"),
+        "yesterday_limit_up_rate": (ctx.get("market") or {}).get("yesterday_limit_up_rate"),
+        "industries_top": [slim(r) for r in ind_sorted[:12]],
+        "industries_bottom": [slim(r) for r in ind_sorted[-8:][::-1]],
+        "industries_main_in": [slim(r) for r in by_main[:8]],
+        "industries_main_out": [slim(r) for r in by_main[-8:][::-1]],
+        "focus_concepts": [slim(r) for r in focus],
+        "focus_main5_top": [slim(r) for r in by_main5[:10]],
+        "concepts_top": [slim(r) for r in con_sorted[:15]],
+        "concepts_bottom": [slim(r) for r in con_sorted[-8:][::-1]],
+        "concepts_main5_top": [slim(r) for r in con_main5[:10]],
+        "concepts_main5_bottom": [slim(r) for r in con_main5[-8:][::-1]],
+        "divergence": _divergence(industries + focus),
+        "leader_concentration": _leader_concentration(industries, focus),
+        "news": _clean_news(ctx.get("news") or [], industries, focus),
+        "diff_prev_date": (ctx.get("diff") or {}).get("prev_date"),
+        "diff": _diff_small(ctx, industries, focus),
+        "global_markets": _clean_global(ctx.get("global_markets") or {}),
+        "prev_brief": _prev_brief_check(ctx),
+        "errors": ctx.get("errors") or [],
+        "missing_focus": ctx.get("missing_focus") or [],
+    }
+
+
+def _clean_global(gm: dict) -> dict:
+    """Compact cross-asset block for the prompt."""
+    if not gm:
+        return {}
+    out = {
+        "futures": [{"name": f["name"], "price": f["price"], "pct": f["pct"]} for f in (gm.get("futures") or [])],
+        "indices": [{"name": i["name"], "price": i["price"], "pct": i["pct"]} for i in (gm.get("indices") or [])],
+        "asia_peers": [{"name": a["name"], "price": a["price"], "pct": a["pct"]} for a in (gm.get("asia_peers") or [])],
+        "bonds": gm.get("bonds") or {},
+        "fx": gm.get("fx") or {},
+        "unavailable": [{"name": n, "note": note} for n, note in (gm.get("unavailable") or [])],
+    }
+    return out
+
+
+def _prev_brief_check(ctx: dict) -> dict:
+    """Compare today's data against the previous brief's watch items and call."""
+    prev = ctx.get("prev_brief") or {}
+    if not prev:
+        return {}
+    return prev
+
+
+def _diff_small(ctx: dict, industries: list[dict], focus: list[dict]) -> dict:
+    """Keep only diff entries for boards that matter (top/bottom movers + focus)."""
+    diff = ctx.get("diff") or {}
+    if not diff.get("prev_date"):
+        return {}
+    keep = {r["name"] for r in sorted(industries, key=lambda r: -abs(r.get("pct", 0)))[:15]}
+    keep |= {r["name"] for r in focus}
+    merged = {}
+    for source in ("industries", "concepts"):
+        for name, values in (diff.get(source) or {}).items():
+            if name in keep:
+                merged[name] = values | {"scope": source}
+    return merged
+
+
+def call_llm(ctx: dict, cfg: dict, timeout: int = 180) -> str:
+    """Call the OpenAI-compatible endpoint through curl.exe.
+
+    Python urllib gets TLS EOF on this machine for DashScope/DeepSeek, so we reuse
+    sources.http, which shells out to curl and already retries.
+    """
+    import sources  # local import to avoid a module cycle at import time
+
+    url = cfg["base_url"] + "/chat/completions"
+    body = {
+        "model": cfg["model"],
+        "messages": [
+            {"role": "system", "content": build_system_prompt(ctx)},
+            {"role": "user", "content": "以下是昨日 A 股板块数据、隔夜外盘与近 24 小时新闻（JSON）。请按盘前简报结构输出。\n"
+             + json.dumps(sanitize_context(ctx), ensure_ascii=False, separators=(",", ":"))},
+        ],
+        "temperature": 0.3,
+        # Thinking models (deepseek-v4.1-flash-1214) spend several thousand tokens on
+        # reasoning before writing; a small budget yields empty content with finish_reason=length.
+        "max_tokens": 16000,
+    }
+    import tempfile
+    from pathlib import Path
+
+    def _run(req_body: dict) -> tuple[str, str, int]:
+        with tempfile.TemporaryDirectory() as tmp:
+            key_file = Path(tmp) / "key.txt"
+            body_file = Path(tmp) / "body.json"
+            key_file.write_text(f"Authorization: Bearer {cfg['api_key']}\nContent-Type: application/json\n", encoding="utf-8")
+            body_file.write_text(json.dumps(req_body, ensure_ascii=False), encoding="utf-8")
+            raw = sources.http_with_files(url, body_file, key_file, timeout=timeout, tries=2)
+        payload = json.loads(raw.decode("utf-8", "replace"))
+        if "error" in payload and not payload.get("choices"):
+            detail = json.dumps(payload["error"], ensure_ascii=False)[:400]
+            raise RuntimeError(f"API error: {detail}")
+        choice = payload["choices"][0]
+        content = (choice.get("message") or {}).get("content") or ""
+        return content.strip(), str(choice.get("finish_reason") or ""), int(payload.get("usage", {}).get("completion_tokens") or 0)
+
+    text, finish, used = _run(body)
+    if not text:
+        # Finish=length usually means the thinking phase ate the whole budget: double it once.
+        body["max_tokens"] = min(32000, int(body["max_tokens"] * 2))
+        text, finish, used = _run(body)
+    if not text:
+        raise RuntimeError(f"model returned empty content (finish={finish}, completion_tokens={used})")
+    return text
+
+
+def template_report(ctx: dict) -> str:
+    """Deterministic Markdown when no LLM key is configured."""
+    lines = [f"# A股板块简报 · {ctx['date']}（盘前）", ""]
+    if ctx.get("board_date"):
+        lines += [f"> 板块数据：{ctx['board_date']} 收盘｜消息：近 24 小时（含隔夜）", ""]
+    m = ctx.get("market") or {}
+    parts = []
+    if m.get("up") is not None:
+        parts.append(f"涨 {m['up']} / 跌 {m.get('down')} / 平 {m.get('flat')}")
+    if m.get("zt") is not None:
+        parts.append(f"涨停 {m.get('zt')} / 跌停 {m.get('dt')}，最高 {m.get('height')} 板")
+    if parts:
+        lines += ["## 市场宽度", "；".join(parts), ""]
+
+    gm = ctx.get("global_markets") or {}
+    if gm.get("futures") or gm.get("indices") or gm.get("bonds"):
+        lines.append("## 隔夜外盘（背景）")
+        if gm.get("bonds"):
+            b = gm["bonds"]
+            def fmt(v, chg):
+                if v is None:
+                    return "缺失"
+                return f"{v:.2f}" + ("" if chg is None else f"（{chg:+.1f}bp）")
+            lines.append(f"- 美债：10Y {fmt(b.get('us10'), b.get('us10_chg'))}，2Y {fmt(b.get('us2'), b.get('us2_chg'))}，"
+                         f"10-2利差 {b.get('us_spread_10_2','—')}；中债10Y {fmt(b.get('cn10'), b.get('cn10_chg'))}（数据日 {b.get('date','—')}）")
+        for label, key in (("原油/金属", "futures"), ("美股/恒指", "indices")):
+            rows = gm.get(key) or []
+            if rows:
+                seg = "；".join(f"{r['name']} {r['price']:g}（{r['pct']:+.2f}%）" for r in rows)
+                lines.append(f"- {label}：{seg}")
+        if gm.get("unavailable"):
+            lines.append("- 未覆盖：" + "；".join(f"{u['name']}（{u['note']}）" for u in gm["unavailable"]))
+        lines.append("")
+
+    if ctx.get("indices"):
+        lines += ["## 主要指数", "| 指数 | 收盘 | 涨跌幅 | 成交额(亿) |", "| --- | ---: | ---: | ---: |"]
+        for idx in ctx["indices"]:
+            amount = idx.get("amount")
+            lines.append(f"| {idx['name']} | {idx.get('price')} | {idx.get('pct'):+.2f}% | {(amount or 0)/1e8:.0f} |")
+        lines.append("")
+
+    industries = sorted(ctx.get("industries") or [], key=lambda r: -r.get("pct", 0))
+    if industries:
+        lines += ["## 领涨行业（前8）", "| 行业 | 涨跌幅 | 5日 | 主力今日(亿) | 主力5日(亿) | 领涨股 |",
+                  "| --- | ---: | ---: | ---: | ---: | --- |"]
+        for r in industries[:8]:
+            lines.append(f"| {r['name']} | {r.get('pct', 0):+.2f}% | {r.get('pct5', 0):+.2f}% | {r.get('main', 0):+.1f} | {r.get('main5', 0):+.1f} | {r.get('leader', '')} |")
+        lines += ["", "## 领跌行业（前8）", "| 行业 | 涨跌幅 | 5日 | 主力今日(亿) | 主力5日(亿) |",
+                  "| --- | ---: | ---: | ---: | ---: |"]
+        for r in industries[-8:][::-1]:
+            lines.append(f"| {r['name']} | {r.get('pct', 0):+.2f}% | {r.get('pct5', 0):+.2f}% | {r.get('main', 0):+.1f} | {r.get('main5', 0):+.1f} |")
+        lines.append("")
+
+    focus = ctx.get("focus_concepts") or []
+    if focus:
+        lines += ["## 重点概念", "| 概念 | 涨跌幅 | 5日 | 主力今日(亿) | 主力5日(亿) |", "| --- | ---: | ---: | ---: | ---: |"]
+        for r in sorted(focus, key=lambda r: -r.get("pct", 0)):
+            lines.append(f"| {r['name']} | {r.get('pct', 0):+.2f}% | {r.get('pct5', 0):+.2f}% | {r.get('main', 0):+.1f} | {r.get('main5', 0):+.1f} |")
+        lines.append("")
+
+    news = (ctx.get("news") or [])
+    if news:
+        lines.append("## 消息面（按主题归类，近期快讯）")
+        by_topic: dict[str, list[dict]] = {}
+        for item in news:
+            for topic in item.get("topics") or []:
+                by_topic.setdefault(topic, []).append(item)
+        for topic in sorted(by_topic, key=lambda t: -len(by_topic[t])):
+            lines.append(f"### {topic}")
+            for item in by_topic[topic][:3]:
+                lines.append(f"- {item.get('time', '')} [{item.get('source', '')}] {item.get('text', '')[:110]}")
+        lines.append("")
+    lines += ["*自动生成，仅供研究，不构成买卖建议。*"]
+    return "\n".join(lines)
+
+
+def limit_bold(text: str, max_bold: int = 5) -> str:
+    """Keep only the first N bold segments so 'bold = key conclusion' stays meaningful."""
+    count = 0
+
+    def repl(match: re.Match) -> str:
+        nonlocal count
+        count += 1
+        return match.group(0) if count <= max_bold else match.group(1)
+
+    text = re.sub(r"\*\*(.+?)\*\*", repl, text)
+    return re.sub(r"^\*\s*\*\*(\S[^*]*)\*\*\s*$", r"\1", text, flags=re.M)
+
+
+def strip_markdown(text: str) -> str:
+    """Remove the few Markdown markers the model may add, for email-safe plain text."""
+    text = re.sub(r"^#{1,6}\s*", "", text, flags=re.M)
+    text = re.sub(r"\*\*(.+?)\*\*", r"\1", text)
+    text = re.sub(r"`(.+?)`", r"\1", text)
+    return text

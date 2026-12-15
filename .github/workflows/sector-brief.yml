@@ -1,0 +1,80 @@
+name: A股盘前简报
+
+on:
+  schedule:
+    # 北京时间 08:45，周一至周五（UTC 00:45）：A股 09:15 集合竞价前约 30 分钟发出，
+    # 此时韩股（08:00 开盘）、日经、台股已交易，能拿到亚太早盘。
+    - cron: '45 0 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '运行模式'
+        required: true
+        default: 'llm'
+        type: choice
+        options:
+          - llm
+          - template
+      no_email:
+        description: '只生成不发邮件'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: sector-brief
+  cancel-in-progress: false
+
+jobs:
+  brief:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONIOENCODING: utf-8
+      LLM_PROVIDER: ${{ vars.LLM_PROVIDER || 'qwen' }}
+      LLM_MODEL: ${{ vars.LLM_MODEL || vars.LLM_DASHSCOPE_MODELS }}
+      LLM_BASE_URL: ${{ vars.LLM_BASE_URL || vars.LLM_DASHSCOPE_BASE_URL }}
+      # Reuse the secrets already configured for the DSA workflow; fall back to plain names.
+      DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY || secrets.LLM_DASHSCOPE_API_KEY }}
+      LLM_CHANNELS: ${{ vars.LLM_CHANNELS }}
+      LLM_DASHSCOPE_API_KEY: ${{ secrets.LLM_DASHSCOPE_API_KEY }}
+      LLM_DASHSCOPE_MODELS: ${{ vars.LLM_DASHSCOPE_MODELS }}
+      LLM_DASHSCOPE_BASE_URL: ${{ vars.LLM_DASHSCOPE_BASE_URL }}
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+      EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
+      EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
+      EMAIL_RECEIVERS: ${{ secrets.EMAIL_RECEIVERS }}
+      POLICY_MAX_AGE_DAYS: '21'
+      NEWS_HOURS: '24'
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: 安装依赖（仅 akshare 用于美债/费半）
+        run: |
+          python -m pip install --upgrade pip -q
+          pip install -q akshare pandas
+
+      - name: 恢复历史快照（跨天对比/上期跟踪用）
+        uses: actions/cache@v4
+        with:
+          path: data/sector_brief
+          key: sector-brief-data-${{ github.run_id }}
+          restore-keys: |
+            sector-brief-data-
+
+      - name: 生成并发送
+        working-directory: sector_brief
+        run: |
+          python main.py
+
+      - name: 上传报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sector-brief-${{ github.run_number }}
+          path: reports/sector_brief/
+          retention-days: 30
