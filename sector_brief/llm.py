@@ -99,28 +99,33 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前研究员，依据�
 """
 
 
-_SECTION_RE = re.compile(r"^##\s+(\d{2})\s+", re.M)
+_SEC_SPLIT = re.compile(r"(?m)^(?=##\s*\d{1,2}(?!\d))")
 
 
 def reorder_sections(markdown: str) -> str:
-    """Ensure 01 今日定调 is displayed first even if the model wrote it last."""
+    """Ensure sections are ordered 01..10 and 01 今日定调 is displayed first.
+
+    Tolerates '## 1 标题', '## 01 标题', '##01 标题' and removes duplicate section numbers.
+    """
     text = markdown.strip()
-    # Split into (optional title line) + sections keyed by "## NN title"
     m = re.search(r"^#\s+.*$", text, flags=re.M)
     header = m.group(0) if m else ""
-    body_start = m.end() if m else 0
-    body = text[body_start:]
-    parts = re.split(r"(?m)^(?=##\s+\d{2}\s+)", body)
+    body = text[m.end():] if m else text
+    parts = _SEC_SPLIT.split(body)
     preamble = parts[0].strip() if parts else ""
-    sections = []
+    by_num: dict[int, str] = {}
     for part in parts[1:]:
-        hm = re.match(r"^##\s+(\d{2})\s+", part)
-        num = int(hm.group(1)) if hm else 99
-        sections.append((num, part.rstrip()))
-    if not sections:
+        hm = re.match(r"^##\s*(\d{1,2})(?!\d)", part)
+        if not hm:
+            continue
+        num = int(hm.group(1))
+        chunk = part.rstrip()
+        # Keep the longest version if the model repeats a section number.
+        if num not in by_num or len(chunk) > len(by_num[num]):
+            by_num[num] = chunk
+    if not by_num:
         return markdown
-    sections.sort(key=lambda kv: kv[0])
-    ordered = "\n\n".join(sec for _, sec in sections)
+    ordered = "\n\n".join(by_num[k] for k in sorted(by_num))
     out = (header + "\n\n" if header else "") + (preamble + "\n\n" if preamble else "") + ordered + "\n"
     return out
 

@@ -71,16 +71,19 @@ BOARD_NAMES = [
 
 
 def _sentiment_spans(html_text: str) -> str:
-    """Color '利好' red and '利空' green in 04 隔夜外盘 (and highlight the following board names)."""
-    # **利好** / **利空** markers may already be wrapped in <strong> by _inline; work on both forms.
+    """Color explicit '**利好**' / '**利空**' markers in 04 隔夜外盘 red/green.
+
+    Only markers that were bold in Markdown are colored, so ordinary prose like "利好兑现"
+    stays plain. _inline() has already turned **X** into <strong>X</strong>.
+    """
     html_text = re.sub(
-        r"<strong[^>]*>利好</strong>|利好",
+        r"<strong[^>]*>\s*利好\s*</strong>",
         f'<span style="display:inline-block;padding:0 5px;border-radius:3px;background:#fef2f2;color:{UP};font-weight:700">利好</span>',
-        html_text, count=3)
+        html_text)
     html_text = re.sub(
-        r"<strong[^>]*>利空</strong>|利空",
+        r"<strong[^>]*>\s*利空\s*</strong>",
         f'<span style="display:inline-block;padding:0 5px;border-radius:3px;background:#ecfdf5;color:{DOWN};font-weight:700">利空</span>',
-        html_text, count=3)
+        html_text)
     return html_text
 
 
@@ -322,9 +325,13 @@ def _policy_rows(items: list[str]) -> str:
         # Drop a leading "依据：" because the body block already prints a 依据 label.
         ev_text = re.sub(r"^(?:依据|证据)\s*[:：]?\s*", "", ev_text)
         # Tone of the headline strip: 利好=red, 利空=green, otherwise amber (policy).
-        if "利好" in head_text:
+        if "·利好·" in head_text:
             hfg, hbg, hbd = UP, "#fef2f2", "#fecaca"
-        elif "利空" in head_text:
+        elif "·利空·" in head_text:
+            hfg, hbg, hbd = DOWN, "#ecfdf5", "#a7f3d0"
+        elif "利好" in head_text and "利空" not in head_text:
+            hfg, hbg, hbd = UP, "#fef2f2", "#fecaca"
+        elif "利空" in head_text and "利好" not in head_text:
             hfg, hbg, hbd = DOWN, "#ecfdf5", "#a7f3d0"
         else:
             hfg, hbg, hbd = "#92400e", "#fffbeb", "#fde68a"
@@ -378,7 +385,7 @@ def build_html(markdown: str, date: str = "", board_date: str = "") -> str:
             return out + _bullets(clean)
         if title == "政策与消息面":
             legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
-                      '每条第一行加粗是结论，第二行小字是依据。</div>')
+                      '每条：彩色标题条是结论，下方白底小字是依据。</div>')
             return out + legend + _policy_rows(clean)
         if title == "今日推演":
             legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'

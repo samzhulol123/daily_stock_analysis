@@ -410,16 +410,34 @@ def fetch_a50_and_hsi_futures() -> list[dict]:
 
 
 ASIA_PEERS = [
-    ("韩国KOSPI", "100.KS11"),
-    ("日经225", "100.N225"),
-    ("台湾加权", "100.TWII"),
+    ("韩国KOSPI", "100.KS11", "znb_KOSPI"),
+    ("日经225", "100.N225", "znb_N225"),
+    ("台湾加权", "100.TWII", "znb_TWSE"),
 ]
+
+
+def _sina_asia(symbol: str) -> dict | None:
+    """Fallback for Asia peers: Sina znb_* returns name,price,change,pct,..."""
+    try:
+        raw = http("https://hq.sinajs.cn/list=" + symbol,
+                   {"Referer": "https://finance.sina.com.cn/"}).decode("gbk", "replace")
+        m = re.search(r'="([^"]*)"', raw)
+        if not m or not m.group(1):
+            return None
+        p = m.group(1).split(",")
+        price = float(p[1]); change = float(p[2]) if p[2] else 0.0; pct = float(p[3]) if p[3] else 0.0
+        if not price:
+            return None
+        return {"price": price, "pct": pct, "change": change, "unit": "点"}
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def fetch_asia_peers() -> list[dict]:
     """Asian equity peers open before the A-share session (Korea opens 08:00 Beijing)."""
     out = []
-    for name, secid in ASIA_PEERS:
+    for name, secid, sina_symbol in ASIA_PEERS:
+        row = None
         try:
             q = urllib.parse.urlencode({"secid": secid, "fltt": "2",
                                         "fields": "f43,f57,f58,f169,f170,f60"})
@@ -428,12 +446,15 @@ def fetch_asia_peers() -> list[dict]:
             payload = data.get("data") or {}
             price = payload.get("f43")
             pct = payload.get("f170")
-            if price in (None, "-") or pct in (None, "-"):
-                continue
-            out.append({"name": name, "price": float(price), "pct": float(pct),
-                        "change": float(payload.get("f169") or 0), "unit": "点"})
-        except Exception:  # noqa: BLE001 - best effort per index
-            continue
+            if price not in (None, "-") and pct not in (None, "-"):
+                row = {"price": float(price), "pct": float(pct),
+                       "change": float(payload.get("f169") or 0), "unit": "点"}
+        except Exception:  # noqa: BLE001 - Eastmoney may block overseas runners
+            row = None
+        if row is None:
+            row = _sina_asia(sina_symbol)
+        if row:
+            out.append({"name": name, **row})
     return out
 
 
@@ -452,7 +473,7 @@ def fetch_dollar_and_cnh() -> dict:
                 out["dxy"] = {"price": item.get("f2"), "pct": item.get("f3")}
             elif code == "USDCNH":
                 out["usdcnh"] = {"price": item.get("f2"), "pct": item.get("f3")}
-        if out:
+        if "dxy" in out and "usdcnh" in out:
             return out
     except Exception:  # noqa: BLE001 - try the Sina fallback below
         pass

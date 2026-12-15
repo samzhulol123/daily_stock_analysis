@@ -460,7 +460,10 @@ def build(options: dict | None = None) -> dict:
     # Safety net only: prompt asks for bold board names + 3 key judgments (~10-15 spans).
     body = sanitize_stock_names(body.strip(), context)
     body = llm.reorder_sections(body)
+    # Protect **利好**/**利空** markers (they drive red/green coloring) before capping bold spans.
+    body = re.sub(r"\*\*(利好|利空)\*\*", r"__SENT_\1__", body)
     body = llm.limit_bold(body, max_bold=40)
+    body = body.replace("__SENT_利好__", "**利好**").replace("__SENT_利空__", "**利空**")
     report = body + "\n"
     save_prev_brief(title_date, body)
     if errors:
