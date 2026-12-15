@@ -463,7 +463,13 @@ def build(options: dict | None = None) -> dict:
     report = body + "\n"
     save_prev_brief(title_date, body)
     if errors:
-        report += "\n---\n数据缺口：" + "；".join(str(e)[:160] for e in errors) + "\n"
+        # Keep only short labels in the report: raw URLs / curl lines would turn into stray links.
+        labels = []
+        for e in errors:
+            label = str(e).split(":", 1)[0].strip() or "data"
+            if re.fullmatch(r"[A-Za-z_\- ]{1,24}", label):
+                labels.append(label)
+        report += "\n---\n数据缺口：" + ("、".join(dict.fromkeys(labels)) if labels else "部分数据缺失") + "\n"
 
     REPORTS.mkdir(parents=True, exist_ok=True)
     out_path = REPORTS / f"sector_brief_{title_date}.md"
