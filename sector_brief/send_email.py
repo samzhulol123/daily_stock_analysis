@@ -358,7 +358,7 @@ def build_html(markdown: str, date: str = "", board_date: str = "") -> str:
 
     fixed = [
         ("01 今日定调", None),
-        ("02 三件大事", None),
+        ("02 重要大事", None),
         ("03 昨日主线", None),
         ("04 隔夜外盘", None),
         ("05 政策与消息面", None),
