@@ -83,5 +83,7 @@ python main.py                    :: 生成并发送
 2. Settings → Secrets and variables → Actions：
    - Secrets：`DASHSCOPE_API_KEY` 或 `DEEPSEEK_API_KEY`、`EMAIL_SENDER`、`EMAIL_PASSWORD`、`EMAIL_RECEIVERS`
    - Variables：`LLM_PROVIDER`（qwen/deepseek）、`LLM_MODEL`、`LLM_BASE_URL`
-3. 启用 workflow（fork 默认关闭 schedule：Actions 页点 **Enable workflow**，或用 `PUT /actions/workflows/sector-brief.yml/enable`）；每交易日 08:45 / 12:30 / 15:05 自动跑，`data/` 用 `actions/cache` 跨天保留，用来做「上期跟踪」。
-4. 失败或数据缺失会打印在日志，缺失项在正文括号说明；休市日数据不变会重复发一封，可手动关定时。
+3. 启用 workflow（fork 默认关闭 schedule：Actions 页点 **Enable workflow**，或用 `PUT /actions/workflows/sector-brief.yml/enable`）；每交易日 08:45 / 12:30 / 15:05 自动跑，cron 对应 `premarket`/`midday`/`postmarket` 会通过 `--session` 显式传入，cron 延迟也不会把午盘标成盘前。
+4. 交易日判断：workflow 先用 akshare 交易日历（兼容旧名 `tool_trade_date_hist_sina` 与新名 `calendar_trade_date_hist_sina`）过滤周末/节假日，非交易日直接跳过不发送；日历不可用才退化为「工作日默认开市」。
+5. 失败处理：SMTP 发送失败会尽力补发一封「异常提醒」邮件并让 job 失败；模型失败/数据缺失则邮件主题加 `[模板兜底]` 前缀并照常送达，日志里记录缺口。
+6. 手动触发：Actions → Run workflow 可选 `mode`（llm/template）、`session`（auto/premarket/midday/postmarket）和 `no_email`（只生成不发信，用于测试）。
