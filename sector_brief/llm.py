@@ -312,6 +312,8 @@ def sanitize_context(ctx: dict) -> dict:
     market = {k: v for k, v in (ctx.get("market") or {}).items() if k != "top_streaks"}
     return {
         "date": ctx["date"],
+        "session": ctx.get("session"),
+        "session_cn": ctx.get("session_cn"),
         "generated": ctx["generated"],
         "brief_time": ctx.get("brief_time"),
         "board_date": ctx.get("board_date"),
@@ -507,6 +509,13 @@ def template_report(ctx: dict) -> str:
     if focus:
         lines += ["## 重点概念", "| 概念 | 涨跌幅 | 5日 | 主力今日(亿) | 主力5日(亿) |", "| --- | ---: | ---: | ---: | ---: |"]
         for r in sorted(focus, key=lambda r: -r.get("pct", 0)):
+            lines.append(f"| {r['name']} | {r.get('pct', 0):+.2f}% | {r.get('pct5', 0):+.2f}% | {r.get('main', 0):+.1f} | {r.get('main5', 0):+.1f} |")
+        lines.append("")
+
+    consumers = ctx.get("consumer_boards") or []
+    if consumers:
+        lines += ["## 消费/内需板块", "| 板块 | 涨跌幅 | 5日 | 主力今日(亿) | 主力5日(亿) |", "| --- | ---: | ---: | ---: | ---: |"]
+        for r in sorted(consumers, key=lambda r: -r.get("pct", 0)):
             lines.append(f"| {r['name']} | {r.get('pct', 0):+.2f}% | {r.get('pct5', 0):+.2f}% | {r.get('main', 0):+.1f} | {r.get('main5', 0):+.1f} |")
         lines.append("")
 
