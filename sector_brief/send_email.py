@@ -593,3 +593,50 @@ def _deliver(host: str, port: int, sender: str, password: str,
 
 def receiver_ok(receivers: list[str]) -> bool:
     return bool(receivers) and all("@" in r and "." in r.split("@")[-1] for r in receivers)
+
+
+def build_alert(title: str, lines: list[str]) -> str:
+    """Plain HTML alert card used when the normal brief fails or falls back to the template."""
+    rows = "".join(
+        '<div style="font-size:13.5px;line-height:1.8;color:#334155">' + html.escape(str(x)) + "</div>"
+        for x in lines
+    )
+    return (
+        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"></head>'
+        '<body style="margin:0;padding:16px;background:#f5f6f8">'
+        '<table role="presentation" cellpadding="0" cellspacing="0" align="center" '
+        'style="max-width:600px;width:100%;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;'
+        'border-radius:10px;padding:18px">'
+        '<tr><td>'
+        '<div style="font-size:16px;font-weight:700;color:#b91c1c;margin-bottom:8px">'
+        + html.escape(title) + "</div>" + rows +
+        '<div style="font-size:12px;color:#94a3b8;margin-top:12px">自动监控 · 若持续异常请查看 GitHub Actions 日志</div>'
+        "</td></tr></table></body></html>"
+    )
+
+
+def send_raw(cfg: dict, subject: str, html_body: str) -> None:
+    """Send a plain one-off HTML alert without touching the normal report pipeline."""
+    sender = (cfg.get("email_sender") or "").strip()
+    password = (cfg.get("email_password") or "").strip()
+    receivers = [r.strip() for r in (cfg.get("email_receivers") or "").split(",") if r.strip()]
+    if not receiver_ok(receivers):
+        receivers = [sender] if sender else []
+    if not (sender and password and receivers):
+        raise RuntimeError("邮件配置不完整：需要 EMAIL_SENDER / EMAIL_PASSWORD / EMAIL_RECEIVERS")
+    domain = sender.split("@")[-1].lower()
+    host, port = SMTP.get(domain, (f"smtp.{domain}", 465))
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = formataddr(("A股盘前简报", sender))
+    msg["To"] = ", ".join(receivers)
+    msg.set_content(plain_text_from_html(html_body), subtype="plain", charset="utf-8")
+    msg.add_alternative(html_body, subtype="html", charset="utf-8")
+    ctx = ssl.create_default_context()
+    try:
+        _deliver(host, port, sender, password, receivers, msg, ctx)
+    except ssl.SSLCertVerificationError:
+        fallback = ssl.create_default_context()
+        fallback.check_hostname = False
+        fallback.verify_mode = ssl.CERT_NONE
+        _deliver(host, port, sender, password, receivers, msg, fallback)

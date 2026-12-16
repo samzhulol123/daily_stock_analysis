@@ -19,10 +19,19 @@ def main() -> int:
     parser.add_argument("--mode", choices=["auto", "llm", "template"], default="auto")
     parser.add_argument("--dry-run", action="store_true", help="生成并打印，不发邮件")
     parser.add_argument("--subject-date", default="", help="覆盖标题日期，便于测试")
+    parser.add_argument("--session", default="", choices=["", "premarket", "midday", "postmarket"],
+                        help="强制时段（cron 可能延迟，由 workflow 传入）")
+    parser.add_argument("--require-trading-day", action="store_true",
+                        help="非交易日直接退出（cron 不补跑）")
     args = parser.parse_args()
 
+    if args.require_trading_day and not build.is_trading_day(build.now_cst()):
+        print("[skip] non-trading day")
+        return 0
+
     result = build.build({"no_llm": args.no_llm, "no_news": args.no_news,
-                          "no_global": args.no_global, "mode": args.mode})
+                          "no_global": args.no_global, "mode": args.mode,
+                          "session": args.session})
     print(result["report"])
     print(f"\n[stats] {json.dumps(result['stats'], ensure_ascii=False)} llm={result['llm_used']}")
     if result["errors"]:
@@ -49,15 +58,36 @@ def main() -> int:
         return 0
     subject = send_email.subject_for(result["report"], result["date"], result.get("board_date", ""),
                                      session_cn=result.get("session_cn", "盘前"))
+    warning = ""
+    if not result.get("llm_used"):
+        labels = sorted({str(e).split(":", 1)[0].strip() for e in result.get("errors") or []})
+        warning = "模板兜底" + ("（" + "、".join(labels[:3]) + "）" if labels else "")
+        subject = "[模板兜底] " + subject
+    send_ok = False
     try:
         send_email.send(cfg, subject, result["report"],
                         date=result["date"], board_date=result.get("board_date", ""),
                         session_cn=result.get("session_cn", "盘前"))
         print("[email] sent to", cfg.get("email_receivers"))
+        send_ok = True
     except Exception as exc:  # noqa: BLE001
         print("[email] failed:", exc, file=sys.stderr)
-        return 1
-    return 0
+    if not send_ok or warning:
+        # Best-effort alert: never turn a delivered brief into a failed job; if delivery failed,
+        # still try to tell the user what went wrong so the schedule does not fail silently.
+        try:
+            notice = send_email.build_alert(
+                title=f"板块简报异常：{result['date']} {result.get('session_cn', '')}",
+                lines=[
+                    "发送状态：" + ("已成功发送，但使用了模板兜底" if send_ok else "邮件发送失败"),
+                    "异常摘要：" + (warning or "SMTP 发送异常"),
+                    "数据缺口：" + ("；".join(str(e)[:120] for e in (result.get("errors") or [])) or "无"),
+                ],
+            )
+            send_email.send_raw(cfg, f"【异常提醒】A股板块简报 {result['date']}", notice)
+        except Exception as exc:  # noqa: BLE001
+            print("[alert] failed:", exc, file=sys.stderr)
+    return 0 if (send_ok and not warning) else 1
 
 
 if __name__ == "__main__":

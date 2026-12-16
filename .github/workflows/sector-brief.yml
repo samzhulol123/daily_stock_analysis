@@ -19,6 +19,16 @@ on:
         options:
           - llm
           - template
+      session:
+        description: '强制时段（留空=按当前时间自动判断）'
+        required: false
+        default: ''
+        type: choice
+        options:
+          - ''
+          - premarket
+          - midday
+          - postmarket
       no_email:
         description: '只生成不发邮件'
         required: false
@@ -58,6 +68,12 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: 恢复 pip 缓存
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: sector-brief-pip-v1
+
       - name: 安装依赖（仅 akshare 用于美债/费半）
         run: |
           python -m pip install --upgrade pip -q
@@ -71,10 +87,41 @@ jobs:
           restore-keys: |
             sector-brief-data-
 
-      - name: 生成并发送
-        working-directory: sector_brief
+      - name: 交易日判断（非交易日跳过）
+        id: cal
         run: |
-          python main.py
+          python - <<'PY'
+          import datetime, os
+          cst = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
+          ok = cst.weekday() < 5
+          if ok:
+              try:
+                  import akshare as ak
+                  dates = {str(d) for d in ak.tool_trade_date_hist_sina()["trade_date"].astype(str)}
+                  ok = cst.strftime("%Y-%m-%d") in dates
+              except Exception as exc:
+                  print("calendar unavailable, assume trading day:", exc)
+          print(f"is_trading={'1' if ok else '0'}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"is_trading={'1' if ok else '0'}\n")
+          PY
+
+      - name: 生成并发送
+        if: steps.cal.outputs.is_trading == '1'
+        working-directory: sector_brief
+        env:
+          BRIEF_SESSION: ${{ github.event.inputs.session || (github.event.schedule == '45 0 * * 1-5' && 'premarket') || (github.event.schedule == '30 4 * * 1-5' && 'midday') || (github.event.schedule == '5 7 * * 1-5' && 'postmarket') || '' }}
+          BRIEF_NO_EMAIL: ${{ github.event.inputs.no_email || 'false' }}
+          BRIEF_MODE: ${{ github.event.inputs.mode || 'llm' }}
+        run: |
+          ARGS="--mode ${BRIEF_MODE:-llm}"
+          if [ -n "$BRIEF_SESSION" ]; then ARGS="$ARGS --session $BRIEF_SESSION"; fi
+          if [ "$BRIEF_NO_EMAIL" = "true" ]; then ARGS="$ARGS --no-email"; fi
+          python main.py $ARGS
+
+      - name: 非交易日提示
+        if: steps.cal.outputs.is_trading != '1'
+        run: echo "非交易日（周末/节假日），跳过本次板块简报发送。"
 
       - name: 上传报告
         if: always()

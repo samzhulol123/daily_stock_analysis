@@ -335,10 +335,16 @@ GLOBAL_SINA_DAILY = [
 
 
 def fetch_trading_calendar() -> list[str]:
-    """Recent SSE trading dates (for skipping non-trading days in CI)."""
+    """A-share trading dates (akshare Sina calendar, fallback to index daily bars)."""
+    try:
+        import akshare as ak
+        df = ak.tool_trade_date_hist_sina()
+        return [str(d) for d in df["trade_date"].astype(str).tolist()]
+    except Exception:  # noqa: BLE001
+        pass
     try:
         q = urllib.parse.urlencode({
-            "symbol": "sh000001", "scale": "240", "ma": "no", "datalen": "10",
+            "symbol": "sh000001", "scale": "240", "ma": "no", "datalen": "30",
         })
         raw = http("https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?" + q)
         rows = json.loads(raw.decode("utf-8", "replace").strip() or "[]")

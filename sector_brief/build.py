@@ -315,6 +315,19 @@ def sanitize_stock_names(body: str, context: dict) -> str:
     return out
 
 
+SESSION_BY_SCHEDULE = {
+    # UTC hour -> session (cron times are UTC: 00:45, 04:30, 07:05)
+    "premarket": "premarket",
+    "midday": "midday",
+    "postmarket": "postmarket",
+}
+
+
+def is_trading_day(day: datetime) -> bool:
+    """Best-effort A-share trading-day check (weekday + not a weekend)."""
+    return day.weekday() < 5
+
+
 def build(options: dict | None = None) -> dict:
     options = options or {}
     cfg = config.load()
@@ -452,28 +465,24 @@ def build(options: dict | None = None) -> dict:
         }
 
     # Session: premarket (before 09:30), midday (11:30-13:00), postmarket (after 15:00).
+    # Override via options["session"] so a cron slot can force the intended slot (cron can run late).
+    forced = (options.get("session") or "").strip().lower() or None
     minute = brief_time.hour * 60 + brief_time.minute
-    if minute < 9 * 60 + 30:
+    if forced in ("premarket", "midday", "postmarket"):
+        session = forced
+    elif minute < 9 * 60 + 30:
         session = "premarket"
-        title_date = brief_time.strftime("%Y-%m-%d")
-        title_suffix = "盘前"
     elif 11 * 60 + 30 <= minute < 13 * 60:
         session = "midday"
-        title_date = brief_time.strftime("%Y-%m-%d")
-        title_suffix = "午盘"
     elif minute >= 15 * 60:
         session = "postmarket"
-        title_date = brief_time.strftime("%Y-%m-%d")
-        title_suffix = "收盘"
     else:
         session = "intraday"
-        title_date = brief_time.strftime("%Y-%m-%d")
-        title_suffix = "盘中"
+    title_date = brief_time.strftime("%Y-%m-%d")
+    title_suffix = {"premarket": "盘前", "midday": "午盘", "postmarket": "收盘", "intraday": "盘中"}.get(session, "盘前")
     # 晚上提前生成（>18:00）视为明早盘前，日期用次日
-    if brief_time.hour >= 18:
-        session = "premarket"
+    if session == "premarket" and brief_time.hour >= 18:
         title_date = (brief_time + timedelta(days=1)).strftime("%Y-%m-%d")
-        title_suffix = "盘前"
     context = {
         "date": title_date,
         "session": session,
