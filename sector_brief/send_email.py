@@ -534,6 +534,8 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
 
     def render_section(name: str, lines: list[str]) -> str:
         num, title = (name.split(" ", 1) + [""])[:2]
+        # Models sometimes append a session note like "今日推演（明日）"; strip it for display.
+        title = re.sub(r"\s*[（(][^）)]*[）)]\s*$", "", title).strip()
         out = _section_head(num, title)
         clean = [l.lstrip("-* ").strip() for l in lines]
         if title in ("今日定调",):
