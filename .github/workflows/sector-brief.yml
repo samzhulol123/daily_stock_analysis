@@ -20,12 +20,12 @@ on:
           - llm
           - template
       session:
-        description: '强制时段（留空=按当前时间自动判断）'
+        description: '强制时段（auto=按当前时间自动判断）'
         required: false
-        default: ''
+        default: 'auto'
         type: choice
         options:
-          - ''
+          - auto
           - premarket
           - midday
           - postmarket
@@ -97,7 +97,13 @@ jobs:
           if ok:
               try:
                   import akshare as ak
-                  dates = {str(d) for d in ak.tool_trade_date_hist_sina()["trade_date"].astype(str)}
+                  fn = (getattr(ak, "calendar_trade_date_hist_sina", None)
+                        or getattr(ak, "tool_trade_date_hist_sina", None))
+                  if fn is None:
+                      raise AttributeError("akshare calendar helper missing")
+                  df = fn()
+                  col = "trade_date" if "trade_date" in df.columns else df.columns[0]
+                  dates = {str(d)[:10] for d in df[col].astype(str).tolist()}
                   ok = cst.strftime("%Y-%m-%d") in dates
               except Exception as exc:
                   print("calendar unavailable, assume trading day:", exc)
@@ -110,7 +116,7 @@ jobs:
         if: steps.cal.outputs.is_trading == '1'
         working-directory: sector_brief
         env:
-          BRIEF_SESSION: ${{ github.event.inputs.session || (github.event.schedule == '45 0 * * 1-5' && 'premarket') || (github.event.schedule == '30 4 * * 1-5' && 'midday') || (github.event.schedule == '5 7 * * 1-5' && 'postmarket') || '' }}
+          BRIEF_SESSION: ${{ (github.event.inputs.session != 'auto' && github.event.inputs.session) || (github.event.schedule == '45 0 * * 1-5' && 'premarket') || (github.event.schedule == '30 4 * * 1-5' && 'midday') || (github.event.schedule == '5 7 * * 1-5' && 'postmarket') || '' }}
           BRIEF_NO_EMAIL: ${{ github.event.inputs.no_email || 'false' }}
           BRIEF_MODE: ${{ github.event.inputs.mode || 'llm' }}
         run: |

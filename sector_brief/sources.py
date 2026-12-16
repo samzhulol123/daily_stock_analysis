@@ -335,11 +335,21 @@ GLOBAL_SINA_DAILY = [
 
 
 def fetch_trading_calendar() -> list[str]:
-    """A-share trading dates (akshare Sina calendar, fallback to index daily bars)."""
+    """A-share trading dates (akshare Sina calendar, fallback to index daily bars).
+
+    akshare renamed the calendar helper (tool_trade_date_hist_sina ->
+    calendar_trade_date_hist_sina in newer releases), so try both names and
+    fall back to the SSE daily bars if neither is available.
+    """
     try:
         import akshare as ak
-        df = ak.tool_trade_date_hist_sina()
-        return [str(d) for d in df["trade_date"].astype(str).tolist()]
+        fn = (getattr(ak, "calendar_trade_date_hist_sina", None)
+              or getattr(ak, "tool_trade_date_hist_sina", None))
+        if fn is not None:
+            df = fn()
+            if df is not None and len(df):
+                col = "trade_date" if "trade_date" in df.columns else df.columns[0]
+                return [str(d)[:10] for d in df[col].astype(str).tolist()]
     except Exception:  # noqa: BLE001
         pass
     try:
