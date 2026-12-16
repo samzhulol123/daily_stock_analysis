@@ -154,7 +154,7 @@ def build_system_prompt(ctx: dict) -> str:
     # Inject a concrete session reminder so the model does not write "昨日" for a mid/post session.
     reminder = {
         "premarket": f"【本次为盘前简报】盘面数据是 {board} 收盘（上一交易日），今天还没开盘，主线写昨日，推演写今天开盘后；标题日期 {date}。",
-        "midday": f"【本次为午盘简报】现在是 {ctx.get('brief_time')}，上午已收盘；盘面数据是今日上午的半日数据（board_date={board}）。03 栏目名仍用『昨日主线』（结构固定，不要改编号和栏目名），但内容写\"今日上午\"的主线；07 写下午推演；标题日期 {date}。",
+        "midday": f"【本次为午盘简报】现在是 {ctx.get('brief_time')}，上午已收盘；盘面数据是今日上午的半日数据（board_date={board}）。03 栏目名仍用『昨日主线』（结构固定，不要改编号和栏目名），但内容写\"今日上午\"的主线；07 写下午推演；标题日期 {date}。注意：amount_change 里的今日成交额只是半日量，不能直接和昨日全天比，写量能时按半日口径说（如\"上午成交额约X亿，按上午节奏推测全天\"），不要写\"较昨日缩量X%\"。",
         "postmarket": f"【本次为收盘简报】现在是 {ctx.get('brief_time')}，今日已收盘；盘面数据是今日完整数据（board_date={board}）。03 栏目名仍用『昨日主线』（结构固定，不要改编号和栏目名），但内容写\"今日\"的主线；07 写明日推演；标题日期 {date}。",
         "intraday": f"【本次为盘中简报】盘面为盘中数据（board_date={board}），写当前状态和下一步观察；标题日期 {date}。",
     }.get(session, "")

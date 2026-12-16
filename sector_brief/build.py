@@ -483,6 +483,10 @@ def build(options: dict | None = None) -> dict:
         session = "intraday"
     title_date = brief_time.strftime("%Y-%m-%d")
     title_suffix = {"premarket": "盘前", "midday": "午盘", "postmarket": "收盘", "intraday": "盘中"}.get(session, "盘前")
+    # Midday turnover is only half a session; comparing it with a full prior day
+    # would look like a huge volume drop, so flag it for the prompt.
+    if amount_change and session == "midday":
+        amount_change["half_day"] = True
     # 晚上提前生成（>18:00）视为明早盘前，日期用次日
     if session == "premarket" and brief_time.hour >= 18:
         title_date = (brief_time + timedelta(days=1)).strftime("%Y-%m-%d")
@@ -550,7 +554,12 @@ def build(options: dict | None = None) -> dict:
     out_name = f"sector_brief_{title_date}{('_' + suffix) if suffix else ''}.md"
     out_path = REPORTS / out_name
     out_path.write_text(report, encoding="utf-8")
-    save_history(history, today)
+    # Only a full-day snapshot should enter history: a midday run holds half-day prices
+    # and turnover and would corrupt next day's comparisons. Premarket may fill a gap
+    # when yesterday's close run was missed, but never overwrite it.
+    has_snapshot = any(h.get("date") == snapshot_date for h in history)
+    if session == "postmarket" or (session == "premarket" and not has_snapshot):
+        save_history(history, today)
 
     return {
         "date": title_date,
