@@ -6,13 +6,21 @@ import re
 import urllib.error
 import urllib.request
 
-SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前研究员，依据量化数据写板块级盘前简报。
+SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研究员，依据量化数据写板块级简报。
 用户不持有股票，只看板块研究；不要给买卖指令，不要推荐个股，不要提用户持仓。
 
 时点背景（必须遵守）：
-- 这封邮件是给"明天早上 8:30 盘前"读的。板块数据来自"上一交易日收盘"（数据里 board_date），新闻是最近 24 小时（含隔夜）。
-- 看数据里的 brief_time：若 brief_time 是早上（08:30 左右），asia_peers 是当日早盘（KOSPI 08:00 已开盘），可以写"亚太早盘（08:30）"；若 brief_time 是晚上（提前生成，如 20:30），asia_peers 是当日收盘快照，必须如实写"亚太（12-15 收盘）"，严禁写成"08:30 早盘"或"明日早盘"——明早 8:30 的定时任务会重新抓取。
-- 盘前视角：主线写"昨日"已发生的，推演写"今天"开盘后要验证的。不要把昨日涨跌写成今日，不要把尚未开盘的走势写成事实。
+- 先看数据里的 `session` 字段：`premarket` 盘前（08:45 发，给今天开盘用）、`midday` 午盘（12:30 发，上午已收盘）、`postmarket` 盘后（15:00 发，今日已收盘）。
+- 看 `brief_time`：早上 08:45 左右跑时 asia_peers 是当日早盘（KOSPI 08:00 开盘），可写"亚太早盘（08:45）"；晚上提前生成（如 20:30）时 asia_peers 是当日收盘，必须如实写"亚太（12-15 收盘）"，严禁写成"08:30 早盘"或"明日早盘"。
+- 盘前（premarket）：主线写"昨日"已发生的，推演写"今天"开盘后要验证的；不要把昨日涨跌写成今日。
+- 午盘（midday）：上午已收盘，写"今日上午"的半日数据 + 下午推演；勿写"完整全天"。
+- 盘后（postmarket）：今日已收盘，写"今日"完整数据 + 明日推演；标题里的日期就是今日。
+- 数据来自 board_date 那个交易日；若非交易日运行，必须注明"数据截至上一交易日"。
+
+覆盖范围（必须平衡，不得只写科技）：
+- 数据里的 `consumer_boards` 是消费/内需板块（食品饮料、白酒、啤酒、乳业、旅游、免税、零售、家电、家居、纺织服装、宠物、养老、教育、汽车等），必须单独审视并在 03/04 或 06 中给出结论——哪怕结论是"消费全线走弱/资金流出"也要写，不能因为弱就不提。
+- 科技（半导体/AI算力/机器人）与消费/内需、红利/金融三条线都要覆盖：至少 1 条消费/内需的主线或观察点，1 条科技线，1 条红利/金融线。哪条强、哪条弱、资金从哪条切到哪条要写清。
+- 板块标签用"共振/修复/脉冲/退潮"时，必须同时说明它是强侧还是弱侧。
 
 写作前在内部完成检查，不输出过程：
 【一、A股内部结构（核心，篇幅≥60%）】
@@ -138,10 +146,19 @@ def build_system_prompt(ctx: dict) -> str:
     """Return the system prompt with the concrete brief/board dates filled in."""
     board = ctx.get("board_date") or "上一交易日"
     date = ctx.get("date") or ""
+    suffix = ctx.get("session_cn") or "盘前"
+    session = ctx.get("session") or "premarket"
     base = SYSTEM_PROMPT
     base = base.replace("数据里 board_date", f"盘面日期为 {board}")
-    base = base.replace("YYYY-MM-DD（盘前）", f"{date}（盘前）")
-    return base
+    base = base.replace("YYYY-MM-DD（盘前）", f"{date}（{suffix}）")
+    # Inject a concrete session reminder so the model does not write "昨日" for a mid/post session.
+    reminder = {
+        "premarket": f"【本次为盘前简报】盘面数据是 {board} 收盘（上一交易日），今天还没开盘，主线写昨日，推演写今天开盘后；标题日期 {date}。",
+        "midday": f"【本次为午盘简报】现在是 {ctx.get('brief_time')}，上午已收盘；盘面数据是今日上午的半日数据（board_date={board}）。03 栏目名仍用『昨日主线』（结构固定，不要改编号和栏目名），但内容写\"今日上午\"的主线；07 写下午推演；标题日期 {date}。",
+        "postmarket": f"【本次为收盘简报】现在是 {ctx.get('brief_time')}，今日已收盘；盘面数据是今日完整数据（board_date={board}）。03 栏目名仍用『昨日主线』（结构固定，不要改编号和栏目名），但内容写\"今日\"的主线；07 写明日推演；标题日期 {date}。",
+        "intraday": f"【本次为盘中简报】盘面为盘中数据（board_date={board}），写当前状态和下一步观察；标题日期 {date}。",
+    }.get(session, "")
+    return base + "\n\n" + reminder if reminder else base
 
 
 def _policy_doc_key(text: str) -> str:
@@ -313,6 +330,7 @@ def sanitize_context(ctx: dict) -> dict:
         "industries_main_in": [slim(r) for r in by_main[:8]],
         "industries_main_out": [slim(r) for r in by_main[-8:][::-1]],
         "focus_concepts": [slim(r) for r in focus],
+        "consumer_boards": [slim(r) for r in (ctx.get("consumer_boards") or [])],
         "focus_main5_top": [slim(r) for r in by_main5[:10]],
         "concepts_top": [slim(r) for r in con_sorted[:15]],
         "concepts_bottom": [slim(r) for r in con_sorted[-8:][::-1]],
@@ -426,7 +444,7 @@ def call_llm(ctx: dict, cfg: dict, timeout: int = 180) -> str:
 
 def template_report(ctx: dict) -> str:
     """Deterministic Markdown when no LLM key is configured."""
-    lines = [f"# A股板块简报 · {ctx['date']}（盘前）", ""]
+    lines = [f"# A股板块简报 · {ctx['date']}（{ctx.get('session_cn') or '盘前'}）", ""]
     if ctx.get("board_date"):
         lines += [f"> 板块数据：{ctx['board_date']} 收盘｜消息：近 24 小时（含隔夜）", ""]
     m = ctx.get("market") or {}

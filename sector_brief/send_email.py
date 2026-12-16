@@ -166,16 +166,18 @@ def _dir_span(text: str) -> str:
 
 
 class Brief:
-    def __init__(self, date: str, board_date: str, title: str = "A 股盘前简报") -> None:
+    def __init__(self, date: str, board_date: str, title: str = "A股盘前简报", session_cn: str = "盘前") -> None:
         self.date = date
         self.board_date = board_date
         self.title = title
+        self.session_cn = session_cn
         self.sections: list[tuple[str, list[str]]] = []
 
     # ---------- parsing ----------
     @classmethod
-    def parse(cls, markdown: str, date: str = "", board_date: str = "") -> "Brief":
-        b = cls(date, board_date)
+    def parse(cls, markdown: str, date: str = "", board_date: str = "", session_cn: str = "盘前") -> "Brief":
+        title = "A股盘前简报" if session_cn in ("盘前", "") else f"A股{session_cn}简报"
+        b = cls(date, board_date, title=title, session_cn=session_cn)
         current: list[str] | None = None
         for raw in markdown.splitlines():
             s = raw.strip()
@@ -214,9 +216,9 @@ def _hero(b: Brief, reading_min: int) -> str:
         '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" '
         'style="background:#0f172a;border-radius:12px;margin-bottom:16px;table-layout:fixed">'
         '<tr><td style="padding:20px 22px">'
-        '<div style="font-size:11px;font-weight:700;letter-spacing:.14em;color:#93c5fd;margin-bottom:8px">PRE-MARKET BRIEF · 盘前</div>'
+        f'<div style="font-size:11px;font-weight:700;letter-spacing:.14em;color:#93c5fd;margin-bottom:8px">A-SHARE SECTOR BRIEF · {html.escape(b.session_cn)}</div>'
         f'<div style="font-size:23px;font-weight:700;line-height:1.25;color:#ffffff;margin-bottom:4px;word-break:break-word">{html.escape(b.title)}</div>'
-        f'<div style="font-size:13px;color:#cbd5e1;margin-bottom:10px">{html.escape(date_cn)} · 盘前 2 分钟版</div>'
+        f'<div style="font-size:13px;color:#cbd5e1;margin-bottom:10px">{html.escape(date_cn)} · {html.escape(b.session_cn)}版</div>'
         f'<div style="line-height:1.9">{tags}</div>'
         '</td></tr></table>'
     )
@@ -441,8 +443,8 @@ def _policy_rows(items: list[str]) -> str:
     return "".join(rows)
 
 
-def build_html(markdown: str, date: str = "", board_date: str = "") -> str:
-    b = Brief.parse(markdown, date=date, board_date=board_date)
+def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: str = "盘前") -> str:
+    b = Brief.parse(markdown, date=date, board_date=board_date, session_cn=session_cn)
     plain_chars = len(re.sub(r"\s", "", markdown))
     reading_min = max(1, round(plain_chars / 450))
     parts: list[str] = [_hero(b, reading_min)]
@@ -467,7 +469,7 @@ def build_html(markdown: str, date: str = "", board_date: str = "") -> str:
             return out + _callout(" ".join(clean).replace("**", ""), label="今日定调")
         if title in ("三件大事", "重要大事"):
             return out + _numbered(clean)
-        if title == "昨日主线":
+        if "主线" in title:
             # Keep __SUB__ markers: _mainline_debate needs them.
             raw_lines = [l.lstrip("-* ").strip() if not l.startswith("__SUB__") else l for l in lines]
             return out + _mainline_debate(raw_lines)
@@ -520,8 +522,8 @@ def plain_text_from_html(doc: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
-def subject_for(markdown: str, date: str, board_date: str = "") -> str:
-    """Subject line from the 01 call: '{date}盘前｜{核心判断（短）}'."""
+def subject_for(markdown: str, date: str, board_date: str = "", session_cn: str = "盘前") -> str:
+    """Subject line from the 01 call: '{date} {session}｜{核心判断（短）}'."""
     call = ""
     for raw in markdown.splitlines():
         s = raw.strip()
@@ -542,10 +544,10 @@ def subject_for(markdown: str, date: str, board_date: str = "") -> str:
     body = call.split("：", 1)[1] if "：" in call else call
     short = re.split(r"[，,。；;]", body, maxsplit=1)[0].strip()
     short = short[:26]
-    return f"{date} 盘前｜{short}"
+    return f"{date} {session_cn}｜{short}"
 
 
-def send(cfg: dict, subject: str, markdown: str, date: str = "", board_date: str = "") -> None:
+def send(cfg: dict, subject: str, markdown: str, date: str = "", board_date: str = "", session_cn: str = "盘前") -> None:
     sender = (cfg.get("email_sender") or "").strip()
     password = (cfg.get("email_password") or "").strip()
     receivers = [r.strip() for r in (cfg.get("email_receivers") or "").split(",") if r.strip()]
@@ -556,7 +558,7 @@ def send(cfg: dict, subject: str, markdown: str, date: str = "", board_date: str
 
     domain = sender.split("@")[-1].lower()
     host, port = SMTP.get(domain, (f"smtp.{domain}", 465))
-    html_body = build_html(markdown, date=date, board_date=board_date)
+    html_body = build_html(markdown, date=date, board_date=board_date, session_cn=session_cn)
     text_body = plain_text_from_html(html_body)
 
     msg = EmailMessage()

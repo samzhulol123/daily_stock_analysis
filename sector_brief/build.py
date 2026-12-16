@@ -65,6 +65,30 @@ TAG_RULES: dict[str, tuple[list[str], list[str]]] = {
 }
 
 
+CONSUMER_EXCLUDE = ("消费电子", "电子", "半导体", "芯片", "算力", "零部件", "新能源车", "光伏", "锂",
+                    "储能", "汽车零部件", "汽车电子", "智能汽车", "智能驾驶", "医药", "医疗")
+
+
+def consumer_boards(industries: list[dict], concepts: list[dict]) -> list[dict]:
+    """Consumer / domestic-demand boards, ranked by today's move with money flow attached.
+
+    Excludes tech-flavoured boards that merely contain the word 消费 (e.g. 消费电子).
+    """
+    import config as _cfg
+    kws = _cfg.CONSUMER_KEYWORDS
+    seen, out = set(), []
+    # Prefer industry boards (cleaner classification), then concepts.
+    for row in sorted(industries, key=lambda r: -r.get("pct", 0)) + sorted(concepts, key=lambda r: -r.get("pct", 0)):
+        name = row.get("name") or ""
+        if name in seen or any(x in name for x in CONSUMER_EXCLUDE):
+            continue
+        if not any(k in name for k in kws):
+            continue
+        seen.add(name)
+        out.append({k: row.get(k) for k in ("name", "pct", "pct5", "pct20", "main", "main5", "main20", "up", "total", "leader") if k in row})
+    return out[:20]
+
+
 def tag_news(items: list[dict]) -> list[dict]:
     tagged = []
     for item in items:
@@ -146,23 +170,32 @@ def _extract_section(body: str, names: tuple[str, ...]) -> str:
     return " ".join(buf)[:600]
 
 
-def load_prev_brief(title_date: str) -> dict:
-    """Load the most recent earlier brief summary for '上期跟踪'."""
+def load_prev_brief(title_date: str, session: str = "premarket") -> dict:
+    """Load the most recent earlier brief summary for '上期跟踪' (any earlier session)."""
     if not PREV_BRIEF.exists():
         return {}
     try:
         prev = json.loads(PREV_BRIEF.read_text(encoding="utf-8"))
     except json.JSONDecodeError:
         return {}
-    if not prev.get("date") or prev["date"] >= title_date:
+    if not prev.get("date"):
+        return {}
+    key = f"{prev['date']}#{prev.get('session', 'premarket')}"
+    cur = f"{title_date}#{session}"
+    # Order: date first, then session order prem < midday < post
+    order = {"premarket": 0, "midday": 1, "postmarket": 2}
+    p_date, _, p_sess = key.partition("#")
+    c_date, _, c_sess = cur.partition("#")
+    if (p_date, order.get(p_sess, 0)) >= (c_date, order.get(c_sess, 0)):
         return {}
     return prev
 
 
-def save_prev_brief(title_date: str, body: str) -> None:
-    """Persist today's call and watch items so tomorrow's brief can mark them."""
+def save_prev_brief(title_date: str, body: str, session: str = "premarket") -> None:
+    """Persist today's call and watch items so the next session can mark them."""
     prev = {
         "date": title_date,
+        "session": session,
         "call": _extract_section(body, ("今日定调", "一句话结论")),
         "mainline": _extract_section(body, ("昨日主线", "主线")),
         "watch": _extract_section(body, ("风险与证伪", "今日观察", "观察")),
@@ -360,6 +393,7 @@ def build(options: dict | None = None) -> dict:
     concept_lookup = board_lookup(concepts)
     focus = [concept_lookup[n] for n in focus_names if n in concept_lookup]
     missing_focus = [n for n in focus_names if n not in concept_lookup]
+    consumers = consumer_boards(industries, [r for r in concepts if not is_junk_board(r["name"])])
 
     history = load_history()
     clean_concepts = [r for r in concepts if not is_junk_board(r["name"])]
@@ -417,20 +451,37 @@ def build(options: dict | None = None) -> dict:
             "change_pct": round((amt_today / amt_prev - 1) * 100, 1),
         }
 
-    # The title date is the morning the reader opens the mail (e.g. 12/16); the board data
-    # belongs to the previous completed session (12/15).
-    if brief_time.hour < 9:
+    # Session: premarket (before 09:30), midday (11:30-13:00), postmarket (after 15:00).
+    minute = brief_time.hour * 60 + brief_time.minute
+    if minute < 9 * 60 + 30:
+        session = "premarket"
         title_date = brief_time.strftime("%Y-%m-%d")
+        title_suffix = "盘前"
+    elif 11 * 60 + 30 <= minute < 13 * 60:
+        session = "midday"
+        title_date = brief_time.strftime("%Y-%m-%d")
+        title_suffix = "午盘"
+    elif minute >= 15 * 60:
+        session = "postmarket"
+        title_date = brief_time.strftime("%Y-%m-%d")
+        title_suffix = "收盘"
     else:
+        session = "intraday"
+        title_date = brief_time.strftime("%Y-%m-%d")
+        title_suffix = "盘中"
+    # 晚上提前生成（>18:00）视为明早盘前，日期用次日
+    if brief_time.hour >= 18:
+        session = "premarket"
         title_date = (brief_time + timedelta(days=1)).strftime("%Y-%m-%d")
-    # If today is a trading day and the board data is already today's close (evening run),
-    # the brief being read tomorrow should still point to today's session as the last close.
+        title_suffix = "盘前"
     context = {
         "date": title_date,
+        "session": session,
+        "session_cn": title_suffix,
         "brief_time": brief_time.strftime("%Y-%m-%d %H:%M"),
         "board_date": board_date,
         "generated": today["generated"],
-        "is_premarket": brief_time.hour < 9,
+        "is_premarket": session == "premarket",
         "generated_evening": brief_time.hour >= 18,
         "indices": today["indices"],
         "indices_style": indices_style,
@@ -438,12 +489,13 @@ def build(options: dict | None = None) -> dict:
         "market": today["market"],
         "industries": industries,
         "focus_concepts": focus,
+        "consumer_boards": consumers,
         "all_concepts": clean_concepts,
         "news": tagged,
         "diff": diff,
         "missing_focus": missing_focus,
         "global_markets": global_markets,
-        "prev_brief": load_prev_brief(title_date),
+        "prev_brief": load_prev_brief(title_date, session),
         "errors": errors,
         "history_days": len(history),
     }
@@ -471,7 +523,7 @@ def build(options: dict | None = None) -> dict:
     body = llm.limit_bold(body, max_bold=40)
     body = body.replace("__SENT_利好__", "**利好**").replace("__SENT_利空__", "**利空**")
     report = body + "\n"
-    save_prev_brief(title_date, body)
+    save_prev_brief(title_date, body, session)
     if errors:
         # Keep only short labels in the report: raw URLs / curl lines would turn into stray links.
         labels = []
@@ -482,12 +534,16 @@ def build(options: dict | None = None) -> dict:
         report += "\n---\n数据缺口：" + ("、".join(dict.fromkeys(labels)) if labels else "部分数据缺失") + "\n"
 
     REPORTS.mkdir(parents=True, exist_ok=True)
-    out_path = REPORTS / f"sector_brief_{title_date}.md"
+    suffix = title_suffix if title_suffix != "盘前" else ""
+    out_name = f"sector_brief_{title_date}{('_' + suffix) if suffix else ''}.md"
+    out_path = REPORTS / out_name
     out_path.write_text(report, encoding="utf-8")
     save_history(history, today)
 
     return {
         "date": title_date,
+        "session": session,
+        "session_cn": title_suffix,
         "board_date": board_date,
         "path": str(out_path),
         "report": report,

@@ -33,7 +33,8 @@ def main() -> int:
     html_path = result["path"].rsplit(".", 1)[0] + ".html"
     try:
         html_body = send_email.build_html(result["report"], date=result["date"],
-                                          board_date=result.get("board_date", ""))
+                                          board_date=result.get("board_date", ""),
+                                          session_cn=result.get("session_cn", "盘前"))
         with open(html_path, "w", encoding="utf-8") as fh:
             fh.write(html_body)
         print(f"[preview] {html_path}")
@@ -46,10 +47,12 @@ def main() -> int:
     if cfg.get("skip_email"):
         print("[email] skipped by config")
         return 0
-    subject = send_email.subject_for(result["report"], result["date"], result.get("board_date", ""))
+    subject = send_email.subject_for(result["report"], result["date"], result.get("board_date", ""),
+                                     session_cn=result.get("session_cn", "盘前"))
     try:
         send_email.send(cfg, subject, result["report"],
-                        date=result["date"], board_date=result.get("board_date", ""))
+                        date=result["date"], board_date=result.get("board_date", ""),
+                        session_cn=result.get("session_cn", "盘前"))
         print("[email] sent to", cfg.get("email_receivers"))
     except Exception as exc:  # noqa: BLE001
         print("[email] failed:", exc, file=sys.stderr)
