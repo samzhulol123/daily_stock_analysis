@@ -432,8 +432,11 @@ def build(options: dict | None = None) -> dict:
     # session, so derive that date from the data instead of assuming it is "today".
     brief_time = now_cst()
     board_date = derive_board_date(indices, market.get("date"), history)
+    # Key snapshots by the data date (last closed session), not the run date: the 08:45
+    # premarket run still holds yesterday's close and must diff against the day before.
+    snapshot_date = board_date or day
     today = {
-        "date": day,
+        "date": snapshot_date,
         "generated": now_cst().strftime("%Y-%m-%d %H:%M"),
         "industries": [{k: r[k] for k in ("name", "pct", "pct5", "pct20", "main5", "main", "main20", "up", "total", "leader")} for r in industries],
         "concepts": [{k: r[k] for k in ("name", "pct", "pct5", "pct20", "main", "main5", "main20", "up", "total", "leader")}

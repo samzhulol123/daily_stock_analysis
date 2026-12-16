@@ -63,7 +63,9 @@ def main() -> int:
         labels = sorted({str(e).split(":", 1)[0].strip() for e in result.get("errors") or []})
         warning = "模板兜底" + ("（" + "、".join(labels[:3]) + "）" if labels else "")
         subject = "[模板兜底] " + subject
+        print("[warn]", warning, file=sys.stderr)
     send_ok = False
+    send_err = ""
     try:
         send_email.send(cfg, subject, result["report"],
                         date=result["date"], board_date=result.get("board_date", ""),
@@ -71,23 +73,23 @@ def main() -> int:
         print("[email] sent to", cfg.get("email_receivers"))
         send_ok = True
     except Exception as exc:  # noqa: BLE001
+        send_err = str(exc)[:180]
         print("[email] failed:", exc, file=sys.stderr)
-    if not send_ok or warning:
-        # Best-effort alert: never turn a delivered brief into a failed job; if delivery failed,
-        # still try to tell the user what went wrong so the schedule does not fail silently.
+    if not send_ok:
+        # Delivery failed: best-effort alert so a broken SMTP config does not fail silently.
         try:
             notice = send_email.build_alert(
-                title=f"板块简报异常：{result['date']} {result.get('session_cn', '')}",
+                title=f"板块简报发送失败：{result['date']} {result.get('session_cn', '')}",
                 lines=[
-                    "发送状态：" + ("已成功发送，但使用了模板兜底" if send_ok else "邮件发送失败"),
-                    "异常摘要：" + (warning or "SMTP 发送异常"),
+                    "发送状态：邮件发送失败，本时段未收到简报",
+                    "异常摘要：" + (send_err or "SMTP 发送异常"),
                     "数据缺口：" + ("；".join(str(e)[:120] for e in (result.get("errors") or [])) or "无"),
                 ],
             )
             send_email.send_raw(cfg, f"【异常提醒】A股板块简报 {result['date']}", notice)
         except Exception as exc:  # noqa: BLE001
             print("[alert] failed:", exc, file=sys.stderr)
-    return 0 if (send_ok and not warning) else 1
+    return 0 if send_ok else 1
 
 
 if __name__ == "__main__":
