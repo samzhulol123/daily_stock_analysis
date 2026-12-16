@@ -280,6 +280,7 @@ def _mainline_debate(lines: list[str]) -> str:
         return "".join(_mainline_card(l) for l in lines)
 
     cards = []
+    weak_notes: list[str] = []
     cur_title: str | None = None
     cur_items: list[str] = []
 
@@ -330,10 +331,79 @@ def _mainline_debate(lines: list[str]) -> str:
         if line.startswith("__SUB__"):
             flush()
             cur_title = line[len("__SUB__"):].strip()
+        elif re.match(r"^(?:弱侧|弱侧对照|对照)[：:]", line):
+            weak_notes.append(re.sub(r"^(?:弱侧对照|弱侧|对照)[：:]\s*", "", line))
         elif cur_title is not None:
             cur_items.append(line)
     flush()
+    for note in weak_notes:
+        cards.append(
+            f'<div style="margin:6px 0;padding:7px 11px;background:#f8fafc;border-radius:6px;border-left:3px solid #cbd5e1">'
+            f'<div style="font-size:12.5px;line-height:1.65;color:#64748b"><strong style="color:#94a3b8">弱侧对照</strong>　'
+            f'{_bold_boards(_dir_span(_inline(note)))}</div></div>'
+        )
     return "".join(cards)
+
+
+def _lowbuy_cards(lines: list[str]) -> str:
+    """Render 08 低吸布局 as per-board setup cards (逻辑 / 位置 / 触发 / 失效 / 空间)."""
+    if not any(l.startswith("__SUB__") for l in lines):
+        return _bullets(lines, color="#7c3aed")
+    cards = []
+    cur_title: str | None = None
+    cur_items: list[str] = []
+    lead: list[str] = []
+
+    def flush() -> None:
+        nonlocal cur_title, cur_items
+        if cur_title is None:
+            return
+        head_text = cur_title
+        pill = ""
+        m = re.search(r"[（(]([^）)]+)[）)]\s*$", head_text)
+        if m:
+            pill = _pill(m.group(1))
+            head_text = head_text[:m.start()].strip()
+        head_html = _inline(head_text.replace("**", "").strip())
+        rows = []
+        for it in cur_items:
+            label, body = "", it
+            mm = re.match(r"^([^：:]{1,6})[：:]\s*(.*)$", it)
+            if mm:
+                label, body = mm.group(1), mm.group(2)
+            if "触发" in label:
+                fg, bg, bar = "#1d4ed8", "#eff6ff", "#2563eb"
+            elif "失效" in label:
+                fg, bg, bar = "#b91c1c", "#fef2f2", "#dc2626"
+            elif "逻辑" in label:
+                fg, bg, bar = "#6d28d9", "#f5f3ff", "#7c3aed"
+            else:
+                fg, bg, bar = "#334155", "#f8fafc", "#cbd5e1"
+            body_html = _bold_boards(_dir_span(_inline(body)))
+            rows.append(
+                f'<div style="margin:5px 0;padding:7px 10px;background:{bg};border-radius:6px;border-left:3px solid {bar}">'
+                f'<div style="font-size:13px;line-height:1.65;color:{TEXT}"><strong style="color:{fg}">{html.escape(label)}</strong>'
+                + (f'　{body_html}' if body_html else "") + '</div></div>'
+            )
+        cards.append(
+            '<div style="margin:10px 0;padding:10px 12px;border:1px solid #e2e8f0;border-radius:10px;background:#ffffff">'
+            f'<div style="font-size:14px;font-weight:700;color:#0f172a;margin-bottom:6px">{head_html} {pill}</div>'
+            + "".join(rows) + '</div>'
+        )
+        cur_title = None
+        cur_items = []
+
+    for line in lines:
+        if line.startswith("__SUB__"):
+            flush()
+            cur_title = line[len("__SUB__"):].strip()
+        elif cur_title is not None:
+            cur_items.append(line)
+        else:
+            lead.append(line)
+    flush()
+    prefix = _bullets(lead, color="#7c3aed") if lead else ""
+    return prefix + "".join(cards)
 
 
 def _mainline_card(item: str) -> str:
@@ -457,8 +527,9 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
         ("05 政策与消息面", None),
         ("06 资金与情绪", None),
         ("07 今日推演", None),
-        ("08 风险与证伪", None),
-        ("09 本期结论", None),
+        ("08 低吸布局", None),
+        ("09 风险与证伪", None),
+        ("10 本期结论", None),
     ]
 
     def render_section(name: str, lines: list[str]) -> str:
@@ -485,6 +556,11 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
             legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
                       '三种情景：基准=最可能的走法，乐观=转强的条件，悲观=转弱的条件；括号内是主观概率，合计 100%。</div>')
             return out + legend + _bullets(clean, color=ACCENT)
+        if title == "低吸布局":
+            legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
+                      '只写"位置合适、逻辑未破、等触发"的方向；每块看逻辑、位置、触发、失效、空间五项，触发与失效都是可检查的条件。</div>')
+            raw_lines = [l.lstrip("-* ").strip() if not l.startswith("__SUB__") else l for l in lines]
+            return out + legend + _lowbuy_cards(raw_lines)
         if title == "风险与证伪":
             return out + _bullets(clean, color=UP)
         if title == "本期结论":
