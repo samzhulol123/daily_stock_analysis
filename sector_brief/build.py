@@ -206,7 +206,7 @@ def save_prev_brief(title_date: str, body: str, session: str = "premarket") -> N
         "date": title_date,
         "session": session,
         "call": _extract_section(body, ("今日定调", "一句话结论")),
-        "mainline": _extract_section(body, ("昨日主线", "主线")),
+        "mainline": _extract_section(body, ("主线博弈", "昨日主线", "主线")),
         "watch": _extract_section(body, ("全局风险", "右侧风险", "风险与证伪", "风险")) or _extract_section(body, ("今日观察", "观察")),
         "scenario": _extract_scenario(body),
     }
@@ -317,11 +317,11 @@ def sanitize_stock_names(body: str, context: dict) -> str:
         nm = str(row.get("name") or "").strip()
         if nm and len(nm) >= 2:
             names.add(nm)
-    # Split by '## ' sections: 04 低吸布局 allows observation stock names on purpose.
+    # Split by '## ' sections: 05 低吸布局 allows observation stock names on purpose.
     parts = re.split(r"(?m)^(?=##\s)", body)
     cleaned = []
     for part in parts:
-        is_lowbuy = part.startswith("## 04") or "低吸布局" in part[:20]
+        is_lowbuy = part.startswith("## 05") or "低吸布局" in part[:20]
         if is_lowbuy:
             cleaned.append(part)
             continue

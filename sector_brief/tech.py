@@ -302,16 +302,19 @@ def attach_technicals(industries: list[dict], concepts: list[dict],
             if n and n not in wanted and (n in THS_INDUSTRY or n in THS_CONCEPT):
                 wanted.append(n)
 
-    add(focus or [])
-    add(consumers or [])
+    # Highest priority: the day's strongest industry movers and money-flow leaders, because
+    # they become 03 主线 cards; focus concepts must not crowd them out of the limit.
     ind_rows = [r for r in industries if r.get("name") in by_name]
     con_rows = [r for r in concepts if r.get("name") in by_name]
     add(sorted(ind_rows, key=lambda r: -r.get("pct", 0))[:12])
-    add(sorted(ind_rows, key=lambda r: r.get("pct", 0))[:8])
+    add(sorted(ind_rows, key=lambda r: r.get("pct", 0))[:6])
     add(sorted(ind_rows, key=lambda r: -r.get("main", 0))[:10])
-    add(sorted(ind_rows, key=lambda r: r.get("main", 0))[:8])
+    add(sorted(ind_rows, key=lambda r: r.get("main", 0))[:6])
+    add(focus or [])
+    add(consumers or [])
     add(sorted(con_rows, key=lambda r: -r.get("main", 0))[:10])
     add(sorted(con_rows, key=lambda r: -r.get("pct", 0))[:10])
+    add(sorted(con_rows, key=lambda r: r.get("pct", 0))[:6])
     chosen = wanted[:limit]
 
     ind_names = [n for n in chosen if n in THS_INDUSTRY]

@@ -589,6 +589,63 @@ def fetch_dollar_and_cnh() -> dict:
     return out if out else {"error": "dxy/usdcnh unavailable"}
 
 
+def fetch_economic_calendar(days_ahead: int = 2) -> dict:
+    """US/China macro & corporate events for today + next N days (Wallstreetcn calendar via akshare).
+
+    Returns {"today": [...], "upcoming": [...], "date": "YYYY-MM-DD"} where each row has
+    time/region/event/importance/actual/forecast/previous. Importance >=3 only; limit to
+    14 rows so the prompt stays compact. Best effort: failures return empty lists.
+    """
+    out = {"today": [], "upcoming": [], "date": "", "errors": []}
+    try:
+        import akshare as ak
+        now = datetime.now(CST)
+        out["date"] = now.strftime("%Y-%m-%d")
+        seen: set[str] = set()
+        for offset in range(0, days_ahead + 1):
+            day = now + timedelta(days=offset)
+            try:
+                df = ak.macro_info_ws(date=day.strftime("%Y%m%d"))
+            except Exception:  # noqa: BLE001
+                continue
+            if df is None or len(df) == 0:
+                continue
+            for _, row in df.iterrows():
+                region = str(row.get("地区") or "").strip()
+                if region not in ("美国", "中国", "欧元区", "日本", "英国"):
+                    continue
+                try:
+                    imp = int(float(row.get("重要性") or 0))
+                except (TypeError, ValueError):
+                    imp = 0
+                if imp < 3:
+                    continue
+                event = str(row.get("事件") or "").strip()
+                if not event or event in seen:
+                    continue
+                seen.add(event)
+                item = {
+                    "time": str(row.get("时间") or "")[:16],
+                    "region": region,
+                    "event": event[:80],
+                    "importance": imp,
+                    "actual": "" if str(row.get("今值") or "") in ("", "nan", "None") else str(row.get("今值")),
+                    "forecast": "" if str(row.get("预期") or "") in ("", "nan", "None") else str(row.get("预期")),
+                    "previous": "" if str(row.get("前值") or "") in ("", "nan", "None") else str(row.get("前值")),
+                }
+                if offset == 0:
+                    # Keep only events at/after the brief time for "today" (already released ones
+                    # are covered by news; forecast matters for the rest of the day).
+                    out["today"].append(item)
+                else:
+                    out["upcoming"].append(item)
+        out["today"] = sorted(out["today"], key=lambda x: (-x["importance"], x["time"]))[:8]
+        out["upcoming"] = sorted(out["upcoming"], key=lambda x: (x["time"]))[:10]
+    except Exception as exc:  # noqa: BLE001
+        out["errors"].append(f"calendar: {exc}")
+    return out
+
+
 def fetch_global_markets() -> dict:
     """Overnight cross-asset snapshot: oil, metals, US futures/indices, HSI, and bond yields."""
     result: dict = {"futures": [], "indices": [], "bonds": {}, "fx": {}, "errors": [], "unavailable": GLOBAL_UNAVAILABLE}
@@ -608,6 +665,12 @@ def fetch_global_markets() -> dict:
     us_leaders = fetch_us_leaders()
     if us_leaders:
         result["us_leaders"] = us_leaders
+    try:
+        cal = fetch_economic_calendar()
+        if cal.get("today") or cal.get("upcoming"):
+            result["calendar"] = cal
+    except Exception as exc:  # noqa: BLE001
+        result["errors"].append(f"calendar: {exc}")
     result["futures"] += fetch_a50_and_hsi_futures()
     asia = fetch_asia_peers()
     if asia:

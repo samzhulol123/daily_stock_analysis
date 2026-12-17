@@ -71,7 +71,7 @@ BOARD_NAMES = [
 
 
 def _sentiment_spans(html_text: str) -> str:
-    """Color explicit '**利好**' / '**利空**' markers in 04 隔夜外盘 red/green.
+    """Color explicit '**利好**' / '**利空**' markers in 06 隔夜外盘 red/green.
 
     Only markers that were bold in Markdown are colored, so ordinary prose like "利好兑现"
     stays plain. _inline() has already turned **X** into <strong>X</strong>.
@@ -584,7 +584,7 @@ def _strip_bullet(line: str) -> str:
 
 
 def _label_from_content(text: str) -> str:
-    """Infer the 05 隔夜外盘 category when the model forgot to prefix a label."""
+    """Infer the 06 隔夜外盘 category when the model forgot to prefix a label."""
     rules = [
         (r"美债|10Y|2Y|利差|国债", "美债"),
         (r"原油|布油|WTI|布伦特", "原油"),
@@ -732,6 +732,10 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
             legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
                       '每条：彩色标题条是结论，下方白底小字是依据。</div>')
             return out + legend + _policy_rows(clean)
+        if title == "事件前瞻":
+            legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
+                      '今明两日美国/中国等重磅数据与政策事件：时间 · 预期 · 对A股板块的影响 · 验证点。</div>')
+            return out + legend + _bullets(clean, color="#0e7490")
         if title in ("资金与情绪",):
             return out + _bullets(clean)
         if title == "今日推演":
