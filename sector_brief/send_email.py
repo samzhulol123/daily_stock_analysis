@@ -281,75 +281,74 @@ def _callout(text: str, label: str = "今日定调", color: str = ACCENT) -> str
 
 
 def _callout_section(lines: list[str]) -> str:
-    """01 今日定调: main call + 一句话结论 + 盘面与情绪 + 今日推演 + 全局风险."""
-    main_parts, concl, board, glob = [], "", "", ""
-    trends: list[str] = []
-    in_trends = False
+    """01 今日推演: 一句话结论 + 盘面与情绪 (bullets) + 今日推演 (cards) + 全局风险 (bullets)."""
+    concl = ""
+    blocks = {"board": [], "trends": [], "global": []}
+    cur = None
     for l in lines:
         txt = l.replace("**", "").strip()
         if not txt:
             continue
         if txt.startswith(("一句话结论", "结论：")):
-            in_trends = False
+            cur = None
             concl = re.sub(r"^(?:一句话结论|结论)\s*[:：]?\s*", "", txt).strip()
         elif txt.startswith(("盘面与情绪", "盘面数据", "情绪与量能")):
-            in_trends = False
-            board = re.sub(r"^(?:盘面与情绪|盘面数据|情绪与量能)\s*[:：]?\s*", "", txt).strip()
+            cur = "board"
+            rest = re.sub(r"^(?:盘面与情绪|盘面数据|情绪与量能)\s*[:：]?\s*", "", txt).strip()
+            if rest:
+                blocks["board"].append(rest)
         elif txt.startswith("今日推演"):
-            in_trends = True
+            cur = "trends"
             rest = re.sub(r"^今日推演\s*[:：]?\s*", "", txt).strip()
             if rest:
-                trends.append(rest)
+                blocks["trends"].append(rest)
         elif txt.startswith("全局风险"):
-            in_trends = False
-            glob = re.sub(r"^全局风险\s*[:：]?\s*", "", txt).strip()
-        elif in_trends:
-            trends.append(txt)
-        else:
-            main_parts.append(txt)
-    main = " ".join(main_parts).strip()
+            cur = "global"
+            rest = re.sub(r"^全局风险\s*[:：]?\s*", "", txt).strip()
+            if rest:
+                blocks["global"].append(rest)
+        elif cur:
+            blocks[cur].append(txt)
+        # anything before the first label (old 定调 paragraph) is ignored
     rows = []
-    if main:
+    if concl:
+        inner = _inline(concl)
+        inner = re.sub(r"</?strong[^>]*>", "", inner)  # flatten so the whole line can be one bold span
         rows.append(
             '<div style="background:#eff6ff;padding:13px 15px;border-left:4px solid ' + ACCENT + '">'
-            f'<div style="font-size:11px;font-weight:700;color:{ACCENT};letter-spacing:.06em;margin-bottom:4px">今日定调</div>'
-            f'<div style="font-size:15.5px;line-height:1.7;color:#0f172a"><strong style="color:#0f172a">{_inline(main)}</strong></div>'
+            f'<div style="font-size:11px;font-weight:700;color:{ACCENT};letter-spacing:.06em;margin-bottom:4px">一句话结论</div>'
+            f'<div style="font-size:15.5px;line-height:1.7;color:#0f172a"><strong style="color:#0f172a">{inner}</strong></div>'
             '</div>'
         )
-    if concl:
-        rows.append(
-            '<div style="background:#f8fafc;padding:10px 15px;border-left:4px solid #0f766e;border-top:1px solid #e2e8f0">'
-            f'<div style="font-size:11px;font-weight:700;color:#0f766e;letter-spacing:.06em;margin-bottom:3px">一句话结论</div>'
-            f'<div style="font-size:14px;line-height:1.6;color:#0f172a;font-weight:600">{_bold_boards(_dir_span(_inline(concl)))}</div>'
-            '</div>'
+
+    def block_head(label: str, color: str) -> str:
+        return (f'<div style="font-size:11px;font-weight:700;color:{color};letter-spacing:.06em;'
+                f'padding:9px 15px 2px;border-top:1px solid #e2e8f0">{label}</div>')
+
+    def bullet_rows(items: list[str], color: str) -> str:
+        return "".join(
+            f'<div style="margin:3px 15px 3px 15px;padding:6px 10px;background:#f8fafc;border-radius:6px;border-left:3px solid {color}">'
+            f'<div style="font-size:12.5px;line-height:1.65;color:#334155">{_sentiment_spans(_bold_boards(_dir_span(_inline(x))))}</div></div>'
+            for x in items
         )
-    if board:
-        rows.append(
-            '<div style="background:#ffffff;padding:10px 15px;border-left:4px solid #94a3b8;border-top:1px solid #e2e8f0">'
-            f'<div style="font-size:11px;font-weight:700;color:#64748b;letter-spacing:.06em;margin-bottom:3px">盘面与情绪</div>'
-            f'<div style="font-size:12.5px;line-height:1.7;color:#475569">{_bold_boards(_dir_span(_inline(board)))}</div>'
-            '</div>'
+
+    if blocks["board"]:
+        rows.append(block_head("盘面与情绪", "#64748b"))
+        rows.append(bullet_rows(blocks["board"], "#94a3b8"))
+    if blocks["trends"]:
+        rows.append(block_head("今日推演", ACCENT))
+        tr = "".join(
+            f'<div style="margin:3px 15px;padding:6px 10px;background:#eff6ff;border-radius:6px;border-left:3px solid {ACCENT}">'
+            f'<div style="font-size:12.5px;line-height:1.65;color:#1e293b">{_sentiment_spans(_bold_boards(_dir_span(_inline(x))))}</div></div>'
+            for x in blocks["trends"]
         )
-    if trends:
-        tr_html = "".join(
-            f'<div style="font-size:12.5px;line-height:1.7;color:#334155;margin:2px 0">{_bold_boards(_dir_span(_inline(x)))}</div>'
-            for x in trends
-        )
-        rows.append(
-            '<div style="background:#ffffff;padding:10px 15px;border-left:4px solid ' + ACCENT + ';border-top:1px solid #e2e8f0">'
-            f'<div style="font-size:11px;font-weight:700;color:{ACCENT};letter-spacing:.06em;margin-bottom:3px">今日推演</div>'
-            f'{tr_html}</div>'
-        )
-    if glob:
-        rows.append(
-            '<div style="background:#fffbfb;padding:10px 15px;border-left:4px solid ' + DOWN + ';border-top:1px solid #e2e8f0">'
-            f'<div style="font-size:11px;font-weight:700;color:{DOWN};letter-spacing:.06em;margin-bottom:3px">全局风险</div>'
-            f'<div style="font-size:12.5px;line-height:1.7;color:#475569">{_bold_boards(_dir_span(_inline(glob)))}</div>'
-            '</div>'
-        )
+        rows.append(tr)
+    if blocks["global"]:
+        rows.append(block_head("全局风险", DOWN))
+        rows.append(bullet_rows(blocks["global"], UP))
     return (
         '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" '
-        'style="border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;margin-bottom:14px;table-layout:fixed">'
+        'style="border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;margin-bottom:14px;table-layout:fixed;padding-bottom:8px">'
         f'<tr><td style="padding:0">{"".join(rows)}</td></tr></table>'
     )
 
@@ -384,7 +383,7 @@ def _numbered(items: list[str], accent: str = ACCENT) -> str:
             f'<tr><td width="26" valign="top" style="width:26px;padding-top:1px">'
             f'<span style="display:inline-block;width:18px;height:18px;line-height:18px;text-align:center;border-radius:999px;'
             f'background:#eff6ff;color:{accent};font-size:11px;font-weight:700">{i}</span></td>'
-            f'<td valign="top" style="font-size:13.5px;line-height:1.65;color:{TEXT}">{_bold_boards(_dir_span(_inline(item)))}</td></tr></table>'
+            f'<td valign="top" style="font-size:13.5px;line-height:1.65;color:{TEXT}">{_sentiment_spans(_bold_boards(_dir_span(_inline(item))))}</td></tr></table>'
         )
     return "".join(rows)
 
@@ -444,7 +443,7 @@ def _mainline_debate(lines: list[str]) -> str:
                 fg, bg, bar = "#b91c1c", "#fef2f2", "#dc2626"
             else:
                 fg, bg, bar = "#334155", "#f8fafc", "#cbd5e1"
-            body_html = _bold_boards(_dir_span(_inline(body)))
+            body_html = _sentiment_spans(_bold_boards(_dir_span(_inline(body))))
             rows.append(
                 f'<div style="margin:5px 0;padding:7px 10px;background:{bg};border-radius:6px;border-left:3px solid {bar}">'
                 f'<div style="font-size:13px;line-height:1.65;color:{TEXT}"><strong style="color:{fg}">{html.escape(label)}</strong>'
@@ -555,7 +554,7 @@ def _lowbuy_cards(lines: list[str]) -> str:
                 fg, bg, bar = "#b45309", "#fffbeb", "#f59e0b"
             else:
                 fg, bg, bar = "#334155", "#f8fafc", "#cbd5e1"
-            body_html = _bold_boards(_dir_span(_inline(body)))
+            body_html = _sentiment_spans(_bold_boards(_dir_span(_inline(body))))
             rows.append(
                 f'<div style="margin:5px 0;padding:7px 10px;background:{bg};border-radius:6px;border-left:3px solid {bar}">'
                 f'<div style="font-size:13px;line-height:1.65;color:{TEXT}"><strong style="color:{fg}">{html.escape(label)}</strong>'
@@ -642,9 +641,10 @@ def _data_rows(items: list[str]) -> str:
             label = _label_from_content(body)
         body = re.sub(r"^\*{0,2}(?:美债|原油|黄金/铜|美元/A50/恒指|美股/费半|亚太)\*{0,2}\s*[:：]\s*", "", body).strip()
         rows.append(
-            '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="table-layout:fixed;border-bottom:1px solid #f1f5f9">'
-            f'<tr><td width="96" valign="top" style="width:96px;padding:7px 8px 7px 0;font-size:12px;font-weight:700;color:#334155">{html.escape(label)}</td>'
-            f'<td valign="top" style="padding:7px 0;font-size:13px;line-height:1.6;color:{TEXT}">{_sentiment_spans(_bold_boards(_dir_span(_inline(body))))}</td></tr></table>'
+            '<div style="margin:4px 0;padding:7px 10px;background:#f8fafc;border-radius:6px;border-left:3px solid #0f766e">'
+            f'<div style="font-size:12px;font-weight:700;color:#0f766e;margin-bottom:2px">{html.escape(label)}</div>'
+            f'<div style="font-size:12.5px;line-height:1.65;color:{TEXT}">{_sentiment_spans(_bold_boards(_dir_span(_inline(body))))}</div>'
+            '</div>'
         )
     return "".join(rows)
 
@@ -660,7 +660,7 @@ def _bullets(items: list[str], color: str | None = None) -> str:
         if m:
             bold, body = m.group(1), m.group(2)
         head = f'<strong style="color:#0f172a">{html.escape(bold)}</strong>：' if bold else ""
-        content_html = _bold_boards(_dir_span(_inline(body)))
+        content_html = _sentiment_spans(_bold_boards(_dir_span(_inline(body))))
         rows.append(
             f'<div style="margin:6px 0;padding:8px 11px;background:#f8fafc;border-radius:8px;border-left:3px solid {bar}">'
             f'<div style="font-size:13.5px;line-height:1.65;color:{TEXT}">{head}{content_html}</div></div>'
@@ -796,7 +796,7 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
         title = re.sub(r"\s*[（(][^）)]*[）)]\s*$", "", title).strip()
         out = _section_head(num, title, badge=badge)
         clean = [_strip_bullet(l) for l in lines]
-        if title in ("今日定调",):
+        if title in ("今日推演", "今日定调"):
             return out + _callout_section(clean)
         if title in ("昨日A股与外盘", "昨日A股与外盘（含隔夜外盘）"):
             return out + _yesterday_and_global(clean)

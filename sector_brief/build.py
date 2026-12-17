@@ -209,7 +209,7 @@ def save_prev_brief(title_date: str, body: str, session: str = "premarket") -> N
     prev = {
         "date": title_date,
         "session": session,
-        "call": _extract_section(body, ("今日定调", "一句话结论")),
+        "call": _extract_section(body, ("今日推演", "今日定调", "一句话结论")),
         "mainline": _extract_section(body, ("主线博弈", "昨日主线", "主线")),
         "watch": _extract_section(body, ("全局风险", "右侧风险", "风险与证伪", "风险")) or _extract_section(body, ("今日观察", "观察")),
         "scenario": _extract_scenario(body),
