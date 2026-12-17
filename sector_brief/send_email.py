@@ -194,8 +194,12 @@ class Brief:
                 b.sections.append((s[3:].strip(), current))
                 continue
             if s.startswith("### "):
-                if current is not None:
-                    current.append(f"__SUB__{s[4:].strip()}")
+                sub = s[4:].strip()
+                if "今日推演" in sub:
+                    if current is not None:
+                        current.append(f"__FORECAST__{sub}")
+                elif current is not None:
+                    current.append(f"__SUB__{sub}")
                 continue
             if s == "---":
                 continue
@@ -246,12 +250,13 @@ def _card_open() -> str:
 CARD_CLOSE = "</td></tr></table>"
 
 
-def _section_head(num: str, title: str) -> str:
+def _section_head(num: str, title: str, badge: str = "") -> str:
     return (
         '<div style="margin:18px 0 8px;padding-bottom:6px;border-bottom:1px solid ' + LINE + '">'
         f'<span style="display:inline-block;min-width:20px;height:20px;line-height:20px;text-align:center;border-radius:5px;'
         f'background:#0f172a;color:#fff;font-size:11px;font-weight:700;margin-right:8px;vertical-align:middle">{html.escape(num)}</span>'
         f'<span style="font-size:14px;font-weight:700;color:#0f172a;letter-spacing:.02em;vertical-align:middle">{html.escape(title)}</span>'
+        + badge +
         '</div>'
     )
 
@@ -276,13 +281,16 @@ def _mainline_debate(lines: list[str]) -> str:
     followed by "- 数据：…", "- 多头：…", "- 空头：…", "- 交锋：…", "- 裁决：…".
     Falls back to the single-line card format when the model did not use ### subheads.
     """
-    if not any(l.startswith("__SUB__") for l in lines):
+    if not any(l.startswith("__SUB__") for l in lines) and not any(l.startswith("__FORECAST__") for l in lines):
         return "".join(_mainline_card(l) for l in lines)
 
     cards = []
     weak_notes: list[str] = []
+    forecast_title: str | None = None
+    forecast_lines: list[str] = []
     cur_title: str | None = None
     cur_items: list[str] = []
+    in_forecast = False
 
     def flush() -> None:
         nonlocal cur_title, cur_items
@@ -332,6 +340,14 @@ def _mainline_debate(lines: list[str]) -> str:
         cur_items = []
 
     for line in lines:
+        if line.startswith("__FORECAST__"):
+            flush()
+            in_forecast = True
+            forecast_title = line[len("__FORECAST__"):].strip()
+            continue
+        if in_forecast:
+            forecast_lines.append(line)
+            continue
         if line.startswith("__SUB__"):
             flush()
             cur_title = line[len("__SUB__"):].strip()
@@ -340,6 +356,20 @@ def _mainline_debate(lines: list[str]) -> str:
         elif cur_title is not None:
             cur_items.append(line)
     flush()
+    if forecast_lines:
+        rows = []
+        for it in forecast_lines:
+            body_html = _bold_boards(_dir_span(_inline(it)))
+            rows.append(
+                f'<div style="margin:5px 0;padding:7px 10px;background:#eff6ff;border-radius:6px;border-left:3px solid {ACCENT}">'
+                f'<div style="font-size:13px;line-height:1.65;color:{TEXT}">{body_html}</div></div>'
+            )
+        title = re.sub(r"[（(][^）)]*[）)]\s*$", "", (forecast_title or "今日推演").replace("**", "")).strip()
+        cards.append(
+            '<div style="margin:12px 0 4px;padding:8px 12px;border:1px solid #bfdbfe;border-radius:10px;background:#f8fbff">'
+            f'<div style="font-size:13.5px;font-weight:700;color:#1d4ed8;margin-bottom:4px">{html.escape(title)}</div>'
+            + "".join(rows) + '</div>'
+        )
     for note in weak_notes:
         cards.append(
             f'<div style="margin:6px 0;padding:7px 11px;background:#f8fafc;border-radius:6px;border-left:3px solid #cbd5e1">'
@@ -362,6 +392,24 @@ def _lowbuy_cards(lines: list[str]) -> str:
         nonlocal cur_title, cur_items
         if cur_title is None:
             return
+        if "推演" in cur_title:
+            # Forecast sub-block inside 03 右侧: render as bullet cards, not a board pillar.
+            rows = []
+            for it in cur_items:
+                body_html = _bold_boards(_dir_span(_inline(it)))
+                rows.append(
+                    f'<div style="margin:5px 0;padding:7px 10px;background:#eff6ff;border-radius:6px;border-left:3px solid {ACCENT}">'
+                    f'<div style="font-size:13px;line-height:1.65;color:{TEXT}">{body_html}</div></div>'
+                )
+            title = re.sub(r"[（(][^）)]*[）)]\s*$", "", cur_title.replace("**", "")).strip()
+            cards.append(
+                '<div style="margin:12px 0 4px;padding:8px 12px;border:1px solid #bfdbfe;border-radius:10px;background:#f8fbff">'
+                f'<div style="font-size:13.5px;font-weight:700;color:#1d4ed8;margin-bottom:4px">{html.escape(title)}</div>'
+                + "".join(rows) + '</div>'
+            )
+            cur_title = None
+            cur_items = []
+            return
         head_text = cur_title
         pill = ""
         m = re.search(r"[（(]([^）)]+)[）)]\s*$", head_text)
@@ -383,6 +431,8 @@ def _lowbuy_cards(lines: list[str]) -> str:
                 fg, bg, bar = "#6d28d9", "#f5f3ff", "#7c3aed"
             elif "位置" in label:
                 fg, bg, bar = "#0e7490", "#ecfeff", "#0891b2"
+            elif "标的" in label or "个股" in label:
+                fg, bg, bar = "#b45309", "#fffbeb", "#f59e0b"
             else:
                 fg, bg, bar = "#334155", "#f8fafc", "#cbd5e1"
             body_html = _bold_boards(_dir_span(_inline(body)))
@@ -434,6 +484,32 @@ def _mainline_card(item: str) -> str:
     return f'<div style="margin:6px 0;padding:8px 11px;background:#f8fafc;border-radius:8px;border-left:3px solid {bar}"><div style="font-size:13.5px;line-height:1.65;color:{TEXT}">{_inline(item)}</div></div>'
 
 
+def _strip_bullet(line: str) -> str:
+    """Remove a single leading markdown bullet marker without eating ** bold markers."""
+    s = line.lstrip()
+    if s.startswith(("- ", "* ", "+ ")):
+        return s[2:].strip()
+    if s.startswith("-"):
+        return s[1:].lstrip()
+    return s.strip()
+
+
+def _label_from_content(text: str) -> str:
+    """Infer the 05 隔夜外盘 category when the model forgot to prefix a label."""
+    rules = [
+        (r"美债|10Y|2Y|利差|国债", "美债"),
+        (r"原油|布油|WTI|布伦特", "原油"),
+        (r"黄金|白银|COMEX金|COMEX铜|铜价|铜\d", "黄金/铜"),
+        (r"人民币|离岸|美元|A50|恒指期货|恒生", "美元/A50/恒指"),
+        (r"纳指|标普|道指|费半|费城半导体|美股", "美股/费半"),
+        (r"KOSPI|日经|台湾加权|亚太", "亚太"),
+    ]
+    for pat, label in rules:
+        if re.search(pat, text):
+            return label
+    return "外盘"
+
+
 def _data_rows(items: list[str]) -> str:
     rows = []
     for item in items:
@@ -442,6 +518,9 @@ def _data_rows(items: list[str]) -> str:
         m = re.match(r"^\*\*(.+?)\*\*\s*[:：]?\s*(.*)$", item) or re.match(r"^([^：:]{2,14})[：:]\s*(.*)$", item)
         if m:
             label, body = m.group(1), m.group(2)
+        if not label:
+            label = _label_from_content(body)
+        body = re.sub(r"^\*{0,2}(?:美债|原油|黄金/铜|美元/A50/恒指|美股/费半|亚太)\*{0,2}\s*[:：]\s*", "", body).strip()
         rows.append(
             '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="table-layout:fixed;border-bottom:1px solid #f1f5f9">'
             f'<tr><td width="96" valign="top" style="width:96px;padding:7px 8px 7px 0;font-size:12px;font-weight:700;color:#334155">{html.escape(label)}</td>'
@@ -525,50 +604,53 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
     reading_min = max(1, round(plain_chars / 450))
     parts: list[str] = [_hero(b, reading_min)]
 
-    fixed = [
-        ("01 今日定调", None),
-        ("02 重要大事", None),
-        ("03 昨日主线", None),
-        ("04 隔夜外盘", None),
-        ("05 政策与消息面", None),
-        ("06 资金与情绪", None),
-        ("07 今日推演", None),
-        ("08 低吸布局", None),
-        ("09 风险与证伪", None),
-        ("10 本期结论", None),
-    ]
+    # Order strictly by section number, so the model cannot break the right/left adjacency.
+    def _sec_num(item: tuple[str, list[str]]) -> int:
+        m = re.match(r"\s*(\d{1,2})", item[0])
+        return int(m.group(1)) if m else 99
+
+    sections = sorted(b.sections, key=_sec_num)
 
     def render_section(name: str, lines: list[str]) -> str:
         num, title = (name.split(" ", 1) + [""])[:2]
+        badge = ""
+        if "右侧" in title:
+            badge = ('<span style="display:inline-block;margin-left:6px;padding:1px 8px;border-radius:999px;'
+                     'background:#fef2f2;color:#b91c1c;font-size:11px;font-weight:700;vertical-align:middle">右侧·顺势</span>')
+        elif "左侧" in title:
+            badge = ('<span style="display:inline-block;margin-left:6px;padding:1px 8px;border-radius:999px;'
+                     'background:#f5f3ff;color:#6d28d9;font-size:11px;font-weight:700;vertical-align:middle">左侧·低吸</span>')
         # Models sometimes append a session note like "今日推演（明日）"; strip it for display.
         title = re.sub(r"\s*[（(][^）)]*[）)]\s*$", "", title).strip()
-        out = _section_head(num, title)
-        clean = [l.lstrip("-* ").strip() for l in lines]
+        out = _section_head(num, title, badge=badge)
+        clean = [_strip_bullet(l) for l in lines]
         if title in ("今日定调",):
             return out + _callout(" ".join(clean).replace("**", ""), label="今日定调")
         if title in ("三件大事", "重要大事"):
             return out + _numbered(clean)
         if "主线" in title:
             # Keep __SUB__ markers: _mainline_debate needs them.
-            raw_lines = [l.lstrip("-* ").strip() if not l.startswith("__SUB__") else l for l in lines]
+            raw_lines = [_strip_bullet(l) if not (l.startswith("__SUB__") or l.startswith("__FORECAST__")) else l for l in lines]
             return out + _mainline_debate(raw_lines)
+        if title == "低吸布局":
+            legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
+                      '只写"位置合适、逻辑未破、等触发"的方向；每块看逻辑、位置、观察标的、触发、失效、空间。</div>')
+            raw_lines = [_strip_bullet(l) if not (l.startswith("__SUB__") or l.startswith("__FORECAST__")) else l for l in lines]
+            return out + legend + _lowbuy_cards(raw_lines)
         if title == "隔夜外盘":
             return out + _data_rows(clean)
-        if title in ("资金与情绪",):
-            return out + _bullets(clean)
         if title == "政策与消息面":
             legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
                       '每条：彩色标题条是结论，下方白底小字是依据。</div>')
             return out + legend + _policy_rows(clean)
+        if title in ("资金与情绪",):
+            return out + _bullets(clean)
         if title == "今日推演":
             legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
                       '三种情景：基准=最可能的走法，乐观=转强的条件，悲观=转弱的条件；括号内是主观概率，合计 100%。</div>')
             return out + legend + _bullets(clean, color=ACCENT)
-        if title == "低吸布局":
-            legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
-                      '只写"位置合适、逻辑未破、等触发"的方向；每块看逻辑、位置、触发、失效、空间五项，触发与失效都是可检查的条件。</div>')
-            raw_lines = [l.lstrip("-* ").strip() if not l.startswith("__SUB__") else l for l in lines]
-            return out + legend + _lowbuy_cards(raw_lines)
+        if title == "右侧风险":
+            return out + _bullets(clean, color=UP)
         if title == "风险与证伪":
             return out + _bullets(clean, color=UP)
         if title == "本期结论":
@@ -577,7 +659,7 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
 
     # Render in a single card for compactness, except conclusion sections.
     parts.append(_card_open())
-    for name, lines in b.sections:
+    for name, lines in sections:
         parts.append(render_section(name, lines))
     parts.append(CARD_CLOSE)
     parts.append(

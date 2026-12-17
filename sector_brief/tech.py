@@ -222,6 +222,64 @@ def _resolve_codes(names: list[str], mapping_kind: str) -> dict[str, str]:
     return out
 
 
+_CONS_CACHE: dict[str, list[dict]] = {}
+
+
+def _ths_detail_url(name: str) -> str | None:
+    """THS detail page for industry (88xxxx line code) or concept (30xxxx site code)."""
+    if name in THS_INDUSTRY:
+        code = _ths_codes("industry").get(THS_INDUSTRY[name])
+        if code:
+            return f"https://q.10jqka.com.cn/thshy/detail/code/{code}/"
+        return None
+    site_code = _ths_codes("concept").get(THS_CONCEPT.get(name, ""))
+    if site_code:
+        return f"https://q.10jqka.com.cn/gn/detail/code/{site_code}/"
+    return None
+
+
+def fetch_board_constituents(name: str, limit: int = 12) -> list[dict]:
+    """Top constituents for a board from the THS board detail page (10jqka).
+
+    Returns code/name/pct/turnover/volume_ratio/amount/float_mv rows sorted by pct desc,
+    as published by the page. Used only for 08 低吸布局 observation names.
+    """
+    if name in _CONS_CACHE:
+        return _CONS_CACHE[name]
+    url = _ths_detail_url(name)
+    if not url:
+        _CONS_CACHE[name] = []
+        return []
+    try:
+        cmd = [CURL, "-sS", "--compressed", *_CURL_EXTRA, "-m", "15", "-A", UA,
+               "-H", "Referer: https://q.10jqka.com.cn/", url]
+        proc = subprocess.run(cmd, capture_output=True, timeout=25)
+        page = proc.stdout.decode("gb18030", "replace")
+    except Exception:  # noqa: BLE001
+        page = ""
+    rows: list[dict] = []
+    if page:
+        for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", page, re.S):
+            cells = [re.sub(r"<[^>]+>", "", c).replace("&nbsp;", " ").strip()
+                     for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, re.S)]
+            if len(cells) < 9 or not re.fullmatch(r"\d{6}", cells[1]):
+                continue
+            try:
+                rows.append({
+                    "code": cells[1],
+                    "name": cells[2],
+                    "pct": float(cells[4].replace("%", "")) if cells[4] not in ("--", "") else None,
+                    "turnover": cells[7] if len(cells) > 7 else "",
+                    "volume_ratio": cells[8] if len(cells) > 8 else "",
+                    "amount": cells[10] if len(cells) > 10 else "",
+                    "float_mv": cells[12] if len(cells) > 12 else "",
+                })
+            except ValueError:
+                continue
+    _CONS_CACHE[name] = rows[:limit]
+    return _CONS_CACHE[name]
+
+
 def attach_technicals(industries: list[dict], concepts: list[dict],
                       focus: list[dict] | None = None, consumers: list[dict] | None = None,
                       limit: int = 48) -> dict[str, dict]:

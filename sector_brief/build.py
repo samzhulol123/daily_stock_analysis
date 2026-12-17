@@ -171,6 +171,14 @@ def _extract_section(body: str, names: tuple[str, ...]) -> str:
     return " ".join(buf)[:600]
 
 
+def _extract_scenario(body: str) -> str:
+    """今日推演 is a ### sub-block inside 03 after the merge; capture it explicitly."""
+    m = re.search(r"(?ms)^###\s*今日推演[^\n]*\n(.*?)(?=^##\s|\Z)", body)
+    if m:
+        return " ".join(l.strip().lstrip("-* ").strip() for l in m.group(1).splitlines() if l.strip())[:600]
+    return _extract_section(body, ("今日推演", "推演"))
+
+
 def load_prev_brief(title_date: str, session: str = "premarket") -> dict:
     """Load the most recent earlier brief summary for '上期跟踪' (any earlier session)."""
     if not PREV_BRIEF.exists():
@@ -199,8 +207,8 @@ def save_prev_brief(title_date: str, body: str, session: str = "premarket") -> N
         "session": session,
         "call": _extract_section(body, ("今日定调", "一句话结论")),
         "mainline": _extract_section(body, ("昨日主线", "主线")),
-        "watch": _extract_section(body, ("风险与证伪", "今日观察", "观察")),
-        "scenario": _extract_section(body, ("今日推演", "推演")),
+        "watch": _extract_section(body, ("右侧风险", "风险与证伪")) or _extract_section(body, ("今日观察", "观察")),
+        "scenario": _extract_scenario(body),
     }
     DATA.mkdir(parents=True, exist_ok=True)
     PREV_BRIEF.write_text(json.dumps(prev, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -309,11 +317,19 @@ def sanitize_stock_names(body: str, context: dict) -> str:
         nm = str(row.get("name") or "").strip()
         if nm and len(nm) >= 2:
             names.add(nm)
-    out = body
-    for nm in sorted(names, key=len, reverse=True):
-        if nm in out:
-            out = out.replace(nm, "某领涨股")
-    return out
+    # Split by '## ' sections: 08 低吸布局 allows observation stock names on purpose.
+    parts = re.split(r"(?m)^(?=##\s)", body)
+    cleaned = []
+    for part in parts:
+        is_lowbuy = part.startswith("## 08") or "低吸布局" in part[:20]
+        if is_lowbuy:
+            cleaned.append(part)
+            continue
+        for nm in sorted(names, key=len, reverse=True):
+            if nm in part:
+                part = part.replace(nm, "某领涨股")
+        cleaned.append(part)
+    return "".join(cleaned)
 
 
 SESSION_BY_SCHEDULE = {
@@ -477,6 +493,24 @@ def build(options: dict | None = None) -> dict:
             "change_pct": round((amt_today / amt_prev - 1) * 100, 1),
         }
 
+    # Constituents for low-buy candidates (observation names only, shown in 08).
+    lowbuy_stocks: dict[str, list[dict]] = {}
+    try:
+        prelim = [r for r in industries + focus + consumers
+                  if (r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6]
+        prelim.sort(key=lambda r: -(r.get("main20") or 0))
+        seen_lb = set()
+        for r in prelim[:8]:
+            nm = r.get("name")
+            if not nm or nm in seen_lb:
+                continue
+            seen_lb.add(nm)
+            cons = tech.fetch_board_constituents(nm, limit=10)
+            if cons:
+                lowbuy_stocks[nm] = cons
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"constituents: {exc}")
+
     # Money-flow signals: sustained accumulation vs one-day spike, and price/money divergence.
     def classify_flow(r: dict) -> str:
         main, m5, m20 = r.get("main") or 0, r.get("main5") or 0, r.get("main20") or 0
@@ -561,6 +595,7 @@ def build(options: dict | None = None) -> dict:
         "missing_focus": missing_focus,
         "technicals": technicals,
         "flow_signals": flow_signals,
+        "lowbuy_stocks": lowbuy_stocks,
         "global_markets": global_markets,
         "prev_brief": load_prev_brief(title_date, session),
         "errors": errors,
