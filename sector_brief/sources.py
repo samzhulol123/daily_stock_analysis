@@ -328,6 +328,60 @@ GLOBAL_INDICES = [
     ("道琼斯", "usDJI", "点"),
     ("恒生指数", "hkHSI", "点"),
 ]
+
+# US mega-cap tech leaders tracked for the cross-market chain (Tencent us<SYMBOL> quotes).
+# symbol -> (Chinese label, A-share boards it transmits to)
+US_LEADERS = [
+    ("usNVDA", "英伟达", ["AI算力", "CPO/光模块", "液冷", "服务器", "半导体"]),
+    ("usAAPL", "苹果", ["消费电子", "消费电子代工", "AI眼镜"]),
+    ("usMSFT", "微软", ["AI应用", "数据中心", "云计算", "国产软件"]),
+    ("usGOOGL", "谷歌", ["AI应用", "数据中心", "光模块", "算力"]),
+    ("usAMZN", "亚马逊", ["云计算", "数据中心", "跨境电商"]),
+    ("usMETA", "Meta", ["AI应用", "光模块", "通信设备", "数据中心"]),
+    ("usTSLA", "特斯拉", ["汽车零部件", "锂电池", "机器人", "智能驾驶"]),
+    ("usAVGO", "博通", ["光模块", "CPO", "半导体", "通信设备"]),
+    ("usAMD", "AMD", ["AI算力", "半导体"]),
+    ("usMU", "美光", ["存储", "HBM", "半导体"]),
+    ("usTSM", "台积电", ["半导体", "先进封装", "半导体设备"]),
+    ("usORCL", "甲骨文", ["数据中心", "云计算", "AI应用"]),
+    ("usPLTR", "Palantir", ["AI应用", "软件", "国产软件"]),
+    ("usARM", "Arm", ["半导体", "AI算力"]),
+    ("usQCOM", "高通", ["消费电子", "AI手机", "芯片"]),
+    ("usINTC", "英特尔", ["半导体"]),
+    ("usSMCI", "超微电脑", ["服务器", "液冷", "数据中心"]),
+    ("usANET", "Arista", ["数据中心", "通信设备"]),
+    ("usNFLX", "奈飞", ["传媒", "游戏", "AI应用"]),
+    ("usCRWD", "CrowdStrike", ["网络安全", "软件"]),
+]
+
+
+def fetch_us_leaders() -> list[dict]:
+    """Quotes for US mega-cap tech leaders (last close or pre-market, Tencent)."""
+    try:
+        raw = http("https://qt.gtimg.cn/q=" + ",".join(s for s, _, _ in US_LEADERS)).decode("gbk", "replace")
+    except Exception:  # noqa: BLE001
+        return []
+    found: dict[str, dict] = {}
+    for chunk in raw.split(";"):
+        m = re.search(r'v_(us\w+)="([^"]*)"', chunk)
+        if not m or not m.group(2):
+            continue
+        p = m.group(2).split("~")
+        if len(p) < 33:
+            continue
+        try:
+            price = float(p[3])
+            pct = float(p[32]) if p[32] not in ("", "-") else 0.0
+        except ValueError:
+            continue
+        found[m.group(1).lower()] = {"price": round(price, 2), "pct": round(pct, 2), "time": p[30] if len(p) > 30 else ""}
+    out = []
+    for sym, label, boards in US_LEADERS:
+        q = found.get(sym.lower())
+        if q:
+            out.append({"symbol": sym[2:], "name": label, "price": q["price"], "pct": q["pct"],
+                        "time": q["time"], "boards": boards})
+    return out
 # Sina daily series appended with pct vs previous close (SOX is the key A-share tech clock).
 GLOBAL_SINA_DAILY = [
     ("费城半导体", ".SOX", "点"),
@@ -522,6 +576,9 @@ def fetch_global_markets() -> dict:
     except Exception as exc:  # noqa: BLE001
         result["errors"].append(f"global quotes: {exc}")
 
+    us_leaders = fetch_us_leaders()
+    if us_leaders:
+        result["us_leaders"] = us_leaders
     result["futures"] += fetch_a50_and_hsi_futures()
     asia = fetch_asia_peers()
     if asia:

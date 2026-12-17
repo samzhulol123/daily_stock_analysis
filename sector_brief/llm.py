@@ -40,6 +40,12 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 - 美股/费半：费半大跌→A股半导体、消费电子、算力承压；要判断昨日A股是否已提前反应、今日是高开兑现还是低开修复。
 - 美元/离岸人民币/A50期货/恒指期货：强美元+人民币贬值→出口链（家电、纺服、汽零）有汇兑收益，但黄金、铜、港股、A50承压；A50与恒指夜盘同向走强说明外资风险偏好回升；A50强而恒指弱说明只买权重、个股可能不跟。
 - 亚太早盘（KOSPI/日经/台湾加权）：韩国芯片权重高，是半导体情绪时钟；台湾加权最贴费半，决定A股半导体低开幅度。
+【二·五、美股头部股链条（数据里的 `global_markets.us_leaders`，必须单独分析）】
+美股头部股可以点名（英伟达、苹果、微软、谷歌、Meta、亚马逊、特斯拉、博通、AMD、美光、台积电等），A股个股仍不点名。
+- 按涨跌挑出当日最关键的 3~5 只，不要平均用力：先写个股涨跌与原因（业绩/指引/产品/评级/宏观），再写它传导到 A 股哪些板块（数据里 boards 字段给了对应板块），走的是盈利（订单/出货）、估值（风险偏好/贴现率）还是情绪（对标补涨）路径。
+- 区分"美股已经涨了 → A股明天补涨/高开"与"美股涨但A股昨天已提前反映 → 防高开兑现"；用 A 股对应板块昨日的涨跌与主力资金验证。
+- 举例：英伟达/博通/美光大涨 → A股 AI算力、CPO、存储、液冷、半导体设备 的映射；苹果涨 → 消费电子链；特斯拉涨 → 汽车零部件、锂电、机器人。
+- 写入 05 隔夜外盘时，把最关键的 1~2 条美股头部股链条单独成一行（或在"美股/费半"那一行里写清）；在 02 或 03/04 里用到时也要呼应。
 【三、政策与消息面（≤20%，政策解读优先，必须解释不能复述）】
 只关注最近约两三周内的政策（数据已过滤）；更早的旧文件、旧提法即使被新闻再提也按"无新增量"忽略；同一政策连续多日出现，只写今日新增进展。新闻源带"中国政府网/政策"标签的是一手原文，优先引用。
 每条政策**结论先行**，控制在2行以内（≤70字）：
@@ -138,8 +144,9 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 - **原油**：
 - **黄金/铜**：
 - **美元/A50/恒指**：
-- **美股/费半**：
+- **美股/费半**：（要写费半，并挑 1~3 只当晚异动最大的美股头部股，例如"英伟达+3.4%、美光+7.9%"并落到对应A股板块）
 - **亚太**：（KOSPI/日经/台湾加权；早盘跑写"08:30早盘"，晚上写"今日收盘"）
+- 可选加一行 **美股头部股链条**：只写对 A 股最有传导意义的 1~3 只（含涨跌原因与 A 股映射，数据见 `global_markets.us_leaders`）
 每行写到受益板块时必须写出具体板块名，如"**利好** **油气/油运/煤炭**""**利空** **航空/化纤/物流**"（不要写"利好顺周期"这种不点名的泛称）。
 每条写到受益板块时用 **利好** 或 **利空** 标在板块名前，如"**利好** 油气/煤炭""**利空** 航空/化纤"（渲染层会标红/标绿）；利好标红、利空标绿只用于 05 隔夜外盘。
 ## 06 政策与消息面
@@ -485,6 +492,8 @@ def _clean_global(gm: dict) -> dict:
         "asia_peers": [{"name": a["name"], "price": a["price"], "pct": a["pct"]} for a in (gm.get("asia_peers") or [])],
         "bonds": gm.get("bonds") or {},
         "fx": gm.get("fx") or {},
+        "us_leaders": [{"symbol": u["symbol"], "name": u["name"], "pct": u["pct"],
+                        "boards": u.get("boards") or []} for u in (gm.get("us_leaders") or [])],
         "unavailable": [{"name": n, "note": note} for n, note in (gm.get("unavailable") or [])],
     }
     return out
@@ -513,30 +522,19 @@ def _diff_small(ctx: dict, industries: list[dict], focus: list[dict]) -> dict:
     return merged
 
 
-def call_llm(ctx: dict, cfg: dict, timeout: int = 180) -> str:
-    """Call the OpenAI-compatible endpoint through curl.exe.
-
-    Python urllib gets TLS EOF on this machine for DashScope/DeepSeek, so we reuse
-    sources.http, which shells out to curl and already retries.
-    """
+def _chat(cfg: dict, messages: list[dict], max_tokens: int = 16000, timeout: int = 180) -> str:
+    """One chat completion via curl, retrying once with a doubled token budget on truncation."""
     import sources  # local import to avoid a module cycle at import time
+    import tempfile
+    from pathlib import Path
 
     url = cfg["base_url"] + "/chat/completions"
     body = {
         "model": cfg["model"],
-        "messages": [
-            {"role": "system", "content": build_system_prompt(ctx)},
-            {"role": "user", "content": "以下是昨日 A 股板块数据、隔夜外盘与近 24 小时新闻（JSON）。请按盘前简报结构输出。\n"
-             + json.dumps(sanitize_context(ctx), ensure_ascii=False, separators=(",", ":"))},
-        ],
+        "messages": messages,
         "temperature": 0.3,
-        # Thinking models (deepseek-v4.1-flash-1214) spend several thousand tokens on
-        # reasoning before writing; the 9-section debate brief needs ~8-10k output + thinking,
-        # so keep a generous budget and retry once when finish_reason=length.
-        "max_tokens": 28000,
+        "max_tokens": max_tokens,
     }
-    import tempfile
-    from pathlib import Path
 
     def _run(req_body: dict) -> tuple[str, str, int]:
         with tempfile.TemporaryDirectory() as tmp:
@@ -554,8 +552,6 @@ def call_llm(ctx: dict, cfg: dict, timeout: int = 180) -> str:
         return content.strip(), str(choice.get("finish_reason") or ""), int(payload.get("usage", {}).get("completion_tokens") or 0)
 
     text, finish, used = _run(body)
-    # finish_reason=length with partial content means the report was cut mid-way (thinking +
-    # output exceeded the budget): double the budget and regenerate once.
     if (not text) or (finish == "length" and text):
         body["max_tokens"] = min(32000, int(body["max_tokens"] * 2))
         text2, finish2, used2 = _run(body)
@@ -566,6 +562,41 @@ def call_llm(ctx: dict, cfg: dict, timeout: int = 180) -> str:
     if finish == "length":
         raise RuntimeError(f"model output still truncated at max_tokens={body['max_tokens']} (completion_tokens={used})")
     return text
+
+
+ANALYST_PROMPT = """你是A股板块策略分析师。基于给定的量化数据与新闻，先写一份"分析笔记"（不是最终简报，不要用固定栏目格式），供主笔撰写最终研报。要求：
+- 覆盖：①今日/昨日盘面结构与情绪定位（3~4句）②美股头部股（us_leaders）对A股板块的链条传导，挑最关键的3~5只，写清路径与A股映射，并区分已反映/未反映 ③03主线（右侧）2~3个板块的多空辩论要点（至少3轮，明确胜负手与证伪阈值）④04低吸（左侧）1~2个方向的逻辑、位置、触发、失效、空间（可附观察标的）⑤08右侧风险（追高右侧主线的代价与阈值）⑥09风险与证伪（全市场级）⑦明日三种情景与概率、上期跟踪判断。
+- 必须有数字、有阈值、有判断；禁止英文指标名（用20日线/20日高点/量比/布林位置等中文）。
+- 不点名A股个股（低吸观察标的除外）。
+- 1200~1600字，纯文本要点，不需要Markdown标题。"""
+
+
+def call_llm(ctx: dict, cfg: dict, timeout: int = 180) -> str:
+    """Two-round call: (1) analyst memo, (2) final brief writer that consumes the memo.
+
+    Splitting analysis from writing keeps each call comfortably inside the model's
+    context/length budget and lets the writer focus on style and structure.
+    """
+    data = json.dumps(sanitize_context(ctx), ensure_ascii=False, separators=(",", ":"))
+
+    memo = ""
+    try:
+        memo = _chat(cfg, [
+            {"role": "system", "content": ANALYST_PROMPT},
+            {"role": "user", "content": "以下是A股板块数据、隔夜外盘、美股头部股与近24小时新闻（JSON）：\n" + data},
+        ], max_tokens=12000, timeout=timeout)
+    except Exception:  # noqa: BLE001
+        memo = ""
+
+    user_content = "以下是昨日 A 股板块数据、隔夜外盘、美股头部股与近 24 小时新闻（JSON）。请按简报结构输出。\n" + data
+    if memo:
+        user_content += ("\n\n【第一轮分析笔记（仅供写作参考，可修正）】\n" + memo +
+                         "\n\n请基于数据与笔记，按系统提示的固定栏目与排版要求输出最终简报 Markdown；"
+                         "笔记里的判断采用前先核对数据，发现与数据矛盾以数据为准。")
+    return _chat(cfg, [
+        {"role": "system", "content": build_system_prompt(ctx)},
+        {"role": "user", "content": user_content},
+    ], max_tokens=20000, timeout=timeout)
 
 
 def template_report(ctx: dict) -> str:
@@ -655,6 +686,10 @@ def template_report(ctx: dict) -> str:
                 f"｜支撑 {ind.get('support')} / 压力 {ind.get('pressure')}"
             )
         lines.append("")
+    gm_leaders = (gm.get("us_leaders") or [])
+    if gm_leaders:
+        seg = "；".join(f"{u['name']}({u['symbol']}) {u['pct']:+.2f}%" for u in gm_leaders[:10])
+        lines.append(f"- 美股头部股：{seg}")
     lbt = ctx.get("lowbuy_stocks") or {}
     if lbt:
         lines.append("## 低吸观察个股（仅观察，不构成买卖建议）")
