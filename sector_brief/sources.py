@@ -590,59 +590,82 @@ def fetch_dollar_and_cnh() -> dict:
 
 
 def fetch_economic_calendar(days_ahead: int = 2) -> dict:
-    """US/China macro & corporate events for today + next N days (Wallstreetcn calendar via akshare).
+    """US/CN/EU/JP macro & corporate events for today + next N days (Wallstreetcn macro calendar).
 
-    Returns {"today": [...], "upcoming": [...], "date": "YYYY-MM-DD"} where each row has
-    time/region/event/importance/actual/forecast/previous. Importance >=3 only; limit to
-    14 rows so the prompt stays compact. Best effort: failures return empty lists.
+    Calls the WSCN API directly (unix-timestamp start/end) with curl, which works from
+    CI runners; falls back to akshare if the direct call fails. Importance >=3 only.
+    Returns {"today": [...], "upcoming": [...], "date": "YYYY-MM-DD"}.
     """
     out = {"today": [], "upcoming": [], "date": "", "errors": []}
-    try:
-        import akshare as ak
-        now = datetime.now(CST)
-        out["date"] = now.strftime("%Y-%m-%d")
-        seen: set[str] = set()
-        for offset in range(0, days_ahead + 1):
-            day = now + timedelta(days=offset)
-            try:
-                df = ak.macro_info_ws(date=day.strftime("%Y%m%d"))
-            except Exception:  # noqa: BLE001
-                continue
-            if df is None or len(df) == 0:
-                continue
-            for _, row in df.iterrows():
-                region = str(row.get("地区") or "").strip()
-                if region not in ("美国", "中国", "欧元区", "日本", "英国"):
-                    continue
+    now = datetime.now(CST)
+    out["date"] = now.strftime("%Y-%m-%d")
+    seen: set[str] = set()
+    regions = ("美国", "中国", "欧元区", "日本", "英国", "德国")
+
+    def _fmt_num(v) -> str:
+        s = str(v) if v is not None else ""
+        return "" if s in ("", "nan", "None", "NaN") else s
+
+    for offset in range(0, days_ahead + 1):
+        day = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=offset)
+        s_ts = int(day.timestamp())
+        e_ts = int((day + timedelta(days=1)).timestamp())
+        rows: list[dict] = []
+        # Primary: direct WSCN API
+        try:
+            url = f"https://api-one-wscn.awtmt.com/apiv1/finance/macrodatas?start={s_ts}&end={e_ts}"
+            data = get_json(url, headers={"Referer": "https://wallstreetcn.com/calendar"}, timeout=20)
+            items = (data.get("data") or {}).get("items") or []
+            for it in items:
+                ts = it.get("public_date")
                 try:
-                    imp = int(float(row.get("重要性") or 0))
-                except (TypeError, ValueError):
-                    imp = 0
-                if imp < 3:
-                    continue
-                event = str(row.get("事件") or "").strip()
-                if not event or event in seen:
-                    continue
-                seen.add(event)
-                item = {
-                    "time": str(row.get("时间") or "")[:16],
-                    "region": region,
-                    "event": event[:80],
-                    "importance": imp,
-                    "actual": "" if str(row.get("今值") or "") in ("", "nan", "None") else str(row.get("今值")),
-                    "forecast": "" if str(row.get("预期") or "") in ("", "nan", "None") else str(row.get("预期")),
-                    "previous": "" if str(row.get("前值") or "") in ("", "nan", "None") else str(row.get("前值")),
-                }
-                if offset == 0:
-                    # Keep only events at/after the brief time for "today" (already released ones
-                    # are covered by news; forecast matters for the rest of the day).
-                    out["today"].append(item)
-                else:
-                    out["upcoming"].append(item)
-        out["today"] = sorted(out["today"], key=lambda x: (-x["importance"], x["time"]))[:8]
-        out["upcoming"] = sorted(out["upcoming"], key=lambda x: (x["time"]))[:10]
-    except Exception as exc:  # noqa: BLE001
-        out["errors"].append(f"calendar: {exc}")
+                    tstr = datetime.fromtimestamp(int(ts), CST).strftime("%m-%d %H:%M") if ts else day.strftime("%m-%d")
+                except (TypeError, ValueError, OSError):
+                    tstr = day.strftime("%m-%d")
+                rows.append({
+                    "time": tstr,
+                    "region": str(it.get("country") or "").strip(),
+                    "event": str(it.get("title") or "").strip(),
+                    "importance": int(it.get("importance") or 0),
+                    "actual": _fmt_num(it.get("actual")),
+                    "forecast": _fmt_num(it.get("forecast")),
+                    "previous": _fmt_num(it.get("previous")),
+                })
+        except Exception as exc:  # noqa: BLE001
+            out["errors"].append(f"calendar direct: {exc}")
+        # Fallback: akshare wrapper
+        if not rows:
+            try:
+                import akshare as ak
+                df = ak.macro_info_ws(date=day.strftime("%Y%m%d"))
+                if df is not None and len(df):
+                    for _, row in df.iterrows():
+                        rows.append({
+                            "time": str(row.get("时间") or "")[:16],
+                            "region": str(row.get("地区") or "").strip(),
+                            "event": str(row.get("事件") or "").strip(),
+                            "importance": int(float(row.get("重要性") or 0)) if str(row.get("重要性") or "").replace(".", "", 1).isdigit() else 0,
+                            "actual": _fmt_num(row.get("今值")),
+                            "forecast": _fmt_num(row.get("预期")),
+                            "previous": _fmt_num(row.get("前值")),
+                        })
+            except Exception:  # noqa: BLE001
+                pass
+        for it in rows:
+            if it["region"] not in regions or it["importance"] < 3 or not it["event"]:
+                continue
+            key = it["event"][:30] + "|" + it["time"]
+            if key in seen:
+                continue
+            seen.add(key)
+            it["event"] = it["event"][:80]
+            if offset == 0:
+                out["today"].append(it)
+            else:
+                out["upcoming"].append(it)
+
+    out["today"] = sorted(out["today"], key=lambda x: (x["time"], -x["importance"]))[:10]
+    out["upcoming"] = sorted(out["upcoming"], key=lambda x: (x["time"], -x["importance"]))[:12]
     return out
 
 
