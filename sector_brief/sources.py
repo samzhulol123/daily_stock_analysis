@@ -322,70 +322,108 @@ ETF_SHARE_CODES = [
 ]
 
 
-def fetch_etf_shares(state_path) -> dict:
-    """Broad-based ETF total shares snapshot + day-over-day change (state-team proxy).
+def _sse_etf_shares(date_str: str) -> dict[str, float]:
+    """SSE official ETF share table for one date (YYYY-MM-DD): code -> shares (份).
 
-    Eastmoney quote field f85 is current total shares (份). Daily change is computed
-    against the previous snapshot persisted in state_path (or last history snapshot).
+    Called via curl against query.sse.com.cn so it works on CI runners too.
     """
-    out = {"rows": [], "total_change_yi": None, "date": datetime.now(CST).strftime("%Y-%m-%d")}
-    prev: dict = {}
     try:
-        if state_path and state_path.exists():
-            prev = json.loads(state_path.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001
-        prev = {}
-    prev_rows = {r["name"]: r for r in (prev.get("rows") or [])} if isinstance(prev, dict) else {}
-    total_change = 0.0
-    has_change = False
-    # SSE official ETF share table (works from CI): code -> 基金份额
-    sse_shares: dict[str, float] = {}
-    try:
-        import akshare as _ak
-        from datetime import datetime as _dt
-        df = _ak.fund_etf_scale_sse(date=_dt.now(CST).strftime("%Y%m%d"))
-        if df is not None and len(df):
-            code_col = "基金代码" if "基金代码" in df.columns else df.columns[1]
-            share_col = "基金份额" if "基金份额" in df.columns else df.columns[-1]
-            for _, r in df.iterrows():
+        q = urllib.parse.urlencode({
+            "isPagination": "true", "pageHelp.pageSize": "10000", "pageHelp.pageNo": "1",
+            "pageHelp.beginPage": "1", "pageHelp.cacheSize": "1", "pageHelp.endPage": "1",
+            "sqlId": "COMMON_SSE_ZQPZ_ETFZL_XXPL_ETFGM_SEARCH_L", "STAT_DATE": date_str,
+        })
+        raw = http("https://query.sse.com.cn/commonQuery.do?" + q,
+                   {"Referer": "https://www.sse.com.cn/"}, timeout=20)
+        data = json.loads(raw.decode("utf-8", "replace"))
+        out: dict[str, float] = {}
+        for row in data.get("result") or []:
+            code = str(row.get("SEC_CODE") or "").zfill(6)
+            vol = row.get("TOT_VOL")
+            if code and vol not in (None, ""):
                 try:
-                    sse_shares[str(r[code_col]).zfill(6)] = float(r[share_col])
+                    # TOT_VOL is in 万份 on the SSE table; convert to 份
+                    out[code] = float(vol) * 1e4
                 except (TypeError, ValueError):
                     continue
+        return out
     except Exception as exc:  # noqa: BLE001
-        print(f"[etf] sse scale failed: {exc}", flush=True)
+        print(f"[etf] sse {date_str} failed: {exc}", flush=True)
+        return {}
 
+
+def fetch_etf_shares(state_path) -> dict:
+    """Broad-based ETF total shares + day-over-day change (state-team proxy).
+
+    Primary: SSE official ETF share table for today (or latest available day) minus the
+    previous trading day's table. Fallback: Eastmoney f85 quote minus prior snapshot
+    persisted in state_path.
+    """
+    out = {"rows": [], "total_change_yi": None, "date": datetime.now(CST).strftime("%Y-%m-%d")}
+    today = datetime.now(CST).replace(hour=0, minute=0, second=0, microsecond=0)
+
+    # Find the latest SSE date with data (today may not be published yet) and the day before.
+    cur_map: dict[str, float] = {}
+    prev_map: dict[str, float] = {}
+    cur_date = ""
+    for off in (0, 1, 2, 3, 4):
+        d = (today - timedelta(days=off)).strftime("%Y-%m-%d")
+        m = _sse_etf_shares(d)
+        if m:
+            if not cur_date:
+                cur_date, cur_map = d, m
+            else:
+                prev_map = m
+                break
+    if cur_map:
+        out["date"] = cur_date
+
+    # Prior snapshot fallback (for change when SSE lacks previous day).
+    prev_snap: dict = {}
+    try:
+        if state_path and state_path.exists():
+            prev_snap = json.loads(state_path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        prev_snap = {}
+    prev_rows = {r["name"]: r for r in (prev_snap.get("rows") or [])} if isinstance(prev_snap, dict) else {}
+    prev_shares_by_code = {str(r.get("code")): float(r.get("shares_yi")) for r in prev_rows.values() if r.get("code") and r.get("shares_yi")}
+
+    total_change = 0.0
+    has_change = False
     for name, secid in ETF_SHARE_CODES:
         code = secid.split(".")[-1]
         shares = 0.0
         price = 0.0
-        # 1) Eastmoney live quote (f85 = total shares)
-        try:
-            u = f"https://push2.eastmoney.com/api/qt/stock/get?secid={secid}&fields=f57,f58,f43,f60,f85,f116"
-            data = get_json(u, {"Referer": "https://quote.eastmoney.com/"}, timeout=15).get("data") or {}
-            shares = float(data.get("f85") or 0)
-            price = float(data.get("f43") or 0) / 1000.0
-        except Exception as exc:  # noqa: BLE001
-            print(f"[etf] {name} em failed: {exc}", flush=True)
-        # 2) SSE official scale fallback
-        if not shares and code in sse_shares:
-            shares = sse_shares[code]
+        is_sz = code.startswith(("15", "16", "18"))
+        # SSE official table (SZ codes are not in it)
+        if not is_sz and code in cur_map:
+            shares = cur_map[code]
+        # Eastmoney live quote fallback (f85 total shares, f43 price in 0.001)
+        if not shares:
+            try:
+                u = f"https://push2.eastmoney.com/api/qt/stock/get?secid={secid}&fields=f57,f58,f43,f60,f85,f116"
+                data = get_json(u, {"Referer": "https://quote.eastmoney.com/"}, timeout=15).get("data") or {}
+                shares = float(data.get("f85") or 0)
+                price = float(data.get("f43") or 0) / 1000.0
+            except Exception as exc:  # noqa: BLE001
+                print(f"[etf] {name} em failed: {exc}", flush=True)
         if not shares:
             continue
-        try:
-            row = {"name": name, "code": code, "price": round(price, 3),
-                   "shares_yi": round(shares / 1e8, 1)}
-            p = prev_rows.get(name)
-            if p and p.get("shares_yi"):
-                chg = round((row["shares_yi"] - float(p["shares_yi"])), 1)
-                row["change_yi"] = chg
-                row["change_pct"] = round(chg / float(p["shares_yi"]) * 100, 2)
-                total_change += chg
-                has_change = True
-            out["rows"].append(row)
-        except Exception as exc:  # noqa: BLE001
-            print(f"[etf] {name} row failed: {exc}", flush=True)
-            continue
+        row = {"name": name, "code": code, "price": round(price, 3),
+               "shares_yi": round(shares / 1e8, 1)}
+        # day-over-day change: SSE previous-day table first, then snapshot
+        prev_shares = 0.0
+        if not is_sz and code in prev_map:
+            prev_shares = prev_map[code]
+        elif code in prev_shares_by_code:
+            prev_shares = prev_shares_by_code[code] * 1e8
+        if prev_shares:
+            chg = round((row["shares_yi"] - round(prev_shares / 1e8, 1)), 1)
+            row["change_yi"] = chg
+            row["change_pct"] = round(chg / (prev_shares / 1e8) * 100, 2) if prev_shares else None
+            total_change += chg
+            has_change = True
+        out["rows"].append(row)
     if has_change:
         out["total_change_yi"] = round(total_change, 1)
     try:
