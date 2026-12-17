@@ -80,3 +80,17 @@ python main.py                    :: 生成并发送
 4. 交易日判断：workflow 先用 akshare 交易日历（兼容旧名 `tool_trade_date_hist_sina` 与新名 `calendar_trade_date_hist_sina`）过滤周末/节假日，非交易日直接跳过不发送；日历不可用才退化为「工作日默认开市」。
 5. 失败处理：SMTP 发送失败会尽力补发一封「异常提醒」邮件并让 job 失败；模型失败/数据缺失则邮件主题加 `[模板兜底]` 前缀并照常送达，日志里记录缺口。
 6. 手动触发：Actions → Run workflow 可选 `mode`（llm/template）、`session`（auto/premarket/midday/postmarket）和 `no_email`（只生成不发信，用于测试）。
+
+## 模型配置（按角色）
+
+默认所有角色都用 `LLM_MODEL`（如 `deepseek-v4.1-flash-1214`）。可在仓库 Variables 或环境变量里按角色覆盖：
+
+| 变量 | 角色 |
+| --- | --- |
+| `LLM_MODEL_RESEARCH` | 第1轮并行研究员（消息面/技术面/美股链条） |
+| `LLM_MODEL_DEBATE` | 第2/3轮多头/空头立论与反驳 |
+| `LLM_MODEL_JUDGE` | 裁判 |
+| `LLM_MODEL_WRITER` | 主笔 + 主编定调 |
+| `LLM_ENABLE_THINKING` | 仅对 Qwen3.x 生效，`false` 关闭思考以省 token |
+
+想试混合模式：只把 `LLM_MODEL_RESEARCH` 与 `LLM_MODEL_DEBATE` 设成 `qwen3.8-flash`，裁判/主笔保留主模型。每次调用会在日志打印 `[llm] role=... model=... completion_tokens=...`，便于对比实际消耗。

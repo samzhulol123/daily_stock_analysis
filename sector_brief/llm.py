@@ -549,19 +549,35 @@ def _diff_small(ctx: dict, industries: list[dict], focus: list[dict]) -> dict:
     return merged
 
 
-def _chat(cfg: dict, messages: list[dict], max_tokens: int = 16000, timeout: int = 180) -> str:
+def _role_model(cfg: dict, role: str) -> str:
+    """Resolve the model for a role; falls back to the main model."""
+    models = cfg.get("models") if isinstance(cfg.get("models"), dict) else {}
+    return str((models.get(role) or cfg.get("model") or "")).strip()
+
+
+def _is_qwen_thinking_model(name: str) -> bool:
+    low = (name or "").lower()
+    return "qwen3.8" in low or "qwen3.9" in low or "qwen3-" in low
+
+
+def _chat(cfg: dict, messages: list[dict], max_tokens: int = 16000, timeout: int = 180,
+          model: str | None = None, role: str = "") -> str:
     """One chat completion via curl, retrying once with a doubled token budget on truncation."""
     import sources  # local import to avoid a module cycle at import time
     import tempfile
     from pathlib import Path
 
+    use_model = model or cfg.get("model") or ""
     url = cfg["base_url"] + "/chat/completions"
     body = {
-        "model": cfg["model"],
+        "model": use_model,
         "messages": messages,
         "temperature": 0.3,
         "max_tokens": max_tokens,
     }
+    # Qwen3.x: allow toggling thinking (default on) so cheap roles do not burn reasoning tokens.
+    if _is_qwen_thinking_model(use_model) and cfg.get("enable_thinking") is not None:
+        body["enable_thinking"] = bool(cfg["enable_thinking"])
 
     def _run(req_body: dict) -> tuple[str, str, int]:
         with tempfile.TemporaryDirectory() as tmp:
@@ -576,7 +592,10 @@ def _chat(cfg: dict, messages: list[dict], max_tokens: int = 16000, timeout: int
             raise RuntimeError(f"API error: {detail}")
         choice = payload["choices"][0]
         content = (choice.get("message") or {}).get("content") or ""
-        return content.strip(), str(choice.get("finish_reason") or ""), int(payload.get("usage", {}).get("completion_tokens") or 0)
+        used_tok = int(payload.get("usage", {}).get("completion_tokens") or 0)
+        print(f"[llm] role={role or 'chat'} model={use_model} max_tokens={req_body.get('max_tokens')} "
+              f"completion_tokens={used_tok} finish={choice.get('finish_reason')}", flush=True)
+        return content.strip(), str(choice.get("finish_reason") or ""), used_tok
 
     text, finish, used = _run(body)
     if (not text) or (finish == "length" and text):
@@ -744,7 +763,7 @@ def _memo(ctx: dict, cfg: dict, prompt: str, timeout: int, label: str) -> str:
         return _chat(cfg, [
             {"role": "system", "content": _with_rules(prompt)},
             {"role": "user", "content": "以下是A股板块数据、隔夜外盘、美股头部股（含上下游公司池）与近24小时新闻（JSON）：\n" + data},
-        ], max_tokens=14000, timeout=timeout)
+        ], max_tokens=14000, timeout=timeout, model=_role_model(cfg, "research"), role=label)
     except Exception as exc:  # noqa: BLE001
         print(f"[llm] role {label} failed: {exc}", flush=True)
         return ""
@@ -779,7 +798,7 @@ def _exchange_memo(ctx: dict, cfg: dict, prompt: str, own: str, other: str, labe
                 "\n\n【你方第2轮观点】\n" + own +
                 "\n\n【对方第2轮观点】\n" + other +
                 "\n\n请做第3轮反驳：逐条引用对方观点里的具体数字做正面对撞，只写要点。")},
-        ], max_tokens=12000, timeout=timeout)
+        ], max_tokens=12000, timeout=timeout, model=_role_model(cfg, "debate"), role=label)
     except Exception as exc:  # noqa: BLE001
         print(f"[llm] role {label} failed: {exc}", flush=True)
         return ""
@@ -810,11 +829,11 @@ def call_llm(ctx: dict, cfg: dict, timeout: int = 180) -> str:
             fb = ex.submit(_chat, cfg, [
                 {"role": "system", "content": _with_rules(BULL_R1_PROMPT)},
                 {"role": "user", "content": r2_user},
-            ], 12000, timeout)
+            ], 12000, timeout, model=_role_model(cfg, "debate"), role="多头立论")
             fs = ex.submit(_chat, cfg, [
                 {"role": "system", "content": _with_rules(BEAR_R1_PROMPT)},
                 {"role": "user", "content": r2_user},
-            ], 12000, timeout)
+            ], 12000, timeout, model=_role_model(cfg, "debate"), role="空头立论")
             try:
                 r2["多头立论"] = fb.result()
             except Exception:  # noqa: BLE001
@@ -855,7 +874,7 @@ def call_llm(ctx: dict, cfg: dict, timeout: int = 180) -> str:
             {"role": "user", "content": (
                 "【原始数据JSON】\n" + data + "\n\n" + r1_block + "\n\n" + debate +
                 "\n\n请给出最终裁决（供主笔撰写简报使用）。")},
-        ], max_tokens=16000, timeout=timeout)
+        ], max_tokens=16000, timeout=timeout, model=_role_model(cfg, "judge"), role="裁判")
     except Exception as exc:  # noqa: BLE001
         print(f"[llm] role 裁判 failed: {exc}", flush=True)
         verdict = ""
@@ -877,7 +896,7 @@ def call_llm(ctx: dict, cfg: dict, timeout: int = 180) -> str:
     body = _chat(cfg, [
         {"role": "system", "content": build_system_prompt(ctx)},
         {"role": "user", "content": user_content},
-    ], max_tokens=22000, timeout=timeout)
+    ], max_tokens=22000, timeout=timeout, model=_role_model(cfg, "writer"), role="主笔")
     return _finalize_headline(body, ctx, cfg, data, timeout)
 
 
@@ -910,7 +929,7 @@ def _finalize_headline(body: str, ctx: dict, cfg: dict, data: str, timeout: int)
             {"role": "user", "content": (
                 "以下是已写好的简报正文（02~06）和原始关键数据。请回看全部内容，最后提炼 01 今日定调。\n\n"
                 "【简报正文】\n" + rest + "\n\n【原始数据摘要】\n" + data[:12000])},
-        ], max_tokens=6000, timeout=timeout).strip()
+        ], max_tokens=6000, timeout=timeout, model=_role_model(cfg, "writer"), role="主编定调").strip()
     except Exception:  # noqa: BLE001
         call = ""
     if not call:

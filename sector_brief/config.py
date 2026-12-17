@@ -82,11 +82,38 @@ def load() -> dict:
         api_key = env.get("DEEPSEEK_API_KEY") or env.get("LLM_API_KEY") or file_cfg.get("api_key", "")
         base = env.get("LLM_BASE_URL") or file_cfg.get("base_url") or "https://api.deepseek.com/v1"
         model = env.get("LLM_MODEL") or file_cfg.get("model") or "deepseek-chat"
+    # Per-role model override: keep the main model for writer/judge, optionally use a
+    # cheaper model for the round-1 researchers and the round-2/3 debate roles.
+    # Env: LLM_MODEL_RESEARCH / LLM_MODEL_DEBATE / LLM_MODEL_JUDGE / LLM_MODEL_WRITER
+    # (or config.json "models": {"research": "...", "debate": "...", "judge": "...", "writer": "..."})
+    file_models = file_cfg.get("models") if isinstance(file_cfg.get("models"), dict) else {}
+
+    def role_model(role: str, env_key: str) -> str:
+        return (os.environ.get(env_key) or str(file_models.get(role) or "") or model).strip()
+
+    model_research = role_model("research", "LLM_MODEL_RESEARCH")
+    model_debate = role_model("debate", "LLM_MODEL_DEBATE")
+    model_judge = role_model("judge", "LLM_MODEL_JUDGE")
+    model_writer = role_model("writer", "LLM_MODEL_WRITER")
+
+    # Optional thinking switch for Qwen-style models (enable_thinking boolean).
+    thinking_env = os.environ.get("LLM_ENABLE_THINKING") or file_cfg.get("enable_thinking")
+    enable_thinking = None
+    if thinking_env not in (None, ""):
+        enable_thinking = str(thinking_env).lower() in ("1", "true", "yes", "on")
+
     return {
         "provider": provider,
         "api_key": api_key,
         "base_url": base.rstrip("/"),
         "model": model,
+        "models": {
+            "research": model_research,
+            "debate": model_debate,
+            "judge": model_judge,
+            "writer": model_writer,
+        },
+        "enable_thinking": enable_thinking,
         "focus_concepts": file_cfg.get("focus_concepts") or DEFAULT_FOCUS,
         "email_sender": os.environ.get("EMAIL_SENDER") or file_cfg.get("email_sender", ""),
         "email_password": os.environ.get("EMAIL_PASSWORD") or os.environ.get("SMTP_PASSWORD") or file_cfg.get("email_password", ""),
