@@ -232,6 +232,112 @@ def fetch_index_pct_history(days: int = 6) -> dict[str, list[float]]:
     return out
 
 
+INDEX_FLOW_CODES = [
+    ("上证指数", "1.000001"),
+    ("深证成指", "0.399001"),
+    ("创业板指", "0.399006"),
+]
+
+
+def fetch_index_moneyflow() -> list[dict]:
+    """Main-force money flow for the three major A-share indices (Eastmoney fflow kline).
+
+    Returns per-index today main net inflow (亿), super-large / large / medium / small
+    net inflow, plus 3-day sum of main net inflow. Empty list on failure.
+    """
+    out = []
+    for name, secid in INDEX_FLOW_CODES:
+        try:
+            u = ("https://push2.eastmoney.com/api/qt/stock/fflow/kline/get?"
+                 f"lmt=5&klt=101&secid={secid}&fields1=f1,f2,f3,f7&"
+                 "fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63,f64,f65")
+            data = get_json(u, {"Referer": "https://quote.eastmoney.com/"}, timeout=20)
+            klines = ((data.get("data") or {}).get("klines")) or []
+            rows = []
+            for k in klines:
+                parts = str(k).split(",")
+                if len(parts) >= 6:
+                    try:
+                        rows.append({"date": parts[0], "main": float(parts[1]),
+                                     "small": float(parts[6]) if len(parts) > 6 else 0.0,
+                                     "medium": float(parts[4]) if len(parts) > 4 else 0.0,
+                                     "large": float(parts[3]) if len(parts) > 3 else 0.0,
+                                     "super": float(parts[2]) if len(parts) > 2 else 0.0})
+                    except ValueError:
+                        continue
+            if not rows:
+                continue
+            last = rows[-1]
+            out.append({
+                "name": name,
+                "date": last["date"],
+                "main_yi": round(last["main"] / 1e8, 1),
+                "super_yi": round(last["super"] / 1e8, 1),
+                "large_yi": round(last["large"] / 1e8, 1),
+                "main3_yi": round(sum(r["main"] for r in rows[-3:]) / 1e8, 1),
+            })
+        except Exception:  # noqa: BLE001 - per-index best effort
+            continue
+    return out
+
+
+ETF_SHARE_CODES = [
+    ("沪深300ETF", "1.510300"),
+    ("沪深300ETF华夏", "1.510330"),
+    ("上证50ETF", "1.510050"),
+    ("中证500ETF", "1.510500"),
+    ("创业板ETF", "0.159915"),
+    ("科创50ETF", "1.588000"),
+]
+
+
+def fetch_etf_shares(state_path) -> dict:
+    """Broad-based ETF total shares snapshot + day-over-day change (state-team proxy).
+
+    Eastmoney quote field f85 is current total shares (份). Daily change is computed
+    against the previous snapshot persisted in state_path (or last history snapshot).
+    """
+    out = {"rows": [], "total_change_yi": None, "date": datetime.now(CST).strftime("%Y-%m-%d")}
+    prev: dict = {}
+    try:
+        if state_path and state_path.exists():
+            prev = json.loads(state_path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        prev = {}
+    prev_rows = {r["name"]: r for r in (prev.get("rows") or [])} if isinstance(prev, dict) else {}
+    total_change = 0.0
+    has_change = False
+    for name, secid in ETF_SHARE_CODES:
+        try:
+            u = f"https://push2.eastmoney.com/api/qt/stock/get?secid={secid}&fields=f57,f58,f43,f60,f85,f116"
+            data = get_json(u, {"Referer": "https://quote.eastmoney.com/"}, timeout=20).get("data") or {}
+            shares = float(data.get("f85") or 0)
+            price = float(data.get("f43") or 0) / 1000.0
+            if not shares:
+                continue
+            row = {"name": name, "code": str(data.get("f57") or ""), "price": round(price, 3),
+                   "shares_yi": round(shares / 1e8, 1)}
+            p = prev_rows.get(name)
+            if p and p.get("shares_yi"):
+                chg = round((row["shares_yi"] - float(p["shares_yi"])), 1)
+                row["change_yi"] = chg
+                row["change_pct"] = round(chg / float(p["shares_yi"]) * 100, 2)
+                total_change += chg
+                has_change = True
+            out["rows"].append(row)
+        except Exception:  # noqa: BLE001
+            continue
+    if has_change:
+        out["total_change_yi"] = round(total_change, 1)
+    try:
+        if state_path and out["rows"]:
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            state_path.write_text(json.dumps({"date": out["date"], "rows": out["rows"]}, ensure_ascii=False), encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 def fetch_breadth_and_limits() -> dict:
     result = {"up": None, "down": None, "flat": None, "zt": None, "dt": None,
               "height": None, "top_streaks": [], "date": None, "errors": []}
@@ -688,6 +794,21 @@ def fetch_global_markets() -> dict:
     us_leaders = fetch_us_leaders()
     if us_leaders:
         result["us_leaders"] = us_leaders
+    try:
+        idx_flow = fetch_index_moneyflow()
+        if idx_flow:
+            result["index_flow"] = idx_flow
+    except Exception as exc:  # noqa: BLE001
+        result["errors"].append(f"index flow: {exc}")
+    try:
+        from pathlib import Path as _P
+        root = _P(__file__).resolve().parent
+        state = (root.parent / "data" / "sector_brief" / "etf_shares.json") if (root.parent / ".github").exists() else (root / "data" / "etf_shares.json")
+        etf = fetch_etf_shares(state)
+        if etf.get("rows"):
+            result["etf_shares"] = etf
+    except Exception as exc:  # noqa: BLE001
+        result["errors"].append(f"etf shares: {exc}")
     try:
         cal = fetch_economic_calendar()
         if cal.get("today") or cal.get("upcoming"):

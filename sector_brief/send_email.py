@@ -715,7 +715,7 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
         clean = [_strip_bullet(l) for l in lines]
         if title in ("今日定调",):
             return out + _callout_section(clean)
-        if title in ("三件大事", "重要大事"):
+        if title in ("三件大事", "重要大事", "重要大事（含政策）", "重要大事(含政策)"):
             return out + _numbered(clean)
         if "主线" in title:
             # Keep __SUB__ markers: _mainline_debate needs them.
