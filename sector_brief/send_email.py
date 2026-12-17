@@ -158,6 +158,10 @@ def _head_pills(raw: str) -> str:
         part = part.strip()
         if part.startswith(("决策", "操作")):
             decision = re.sub(r"^(?:决策|操作)\s*[:：]?\s*", "", part).strip()
+            # tolerate "加仓（…）" style
+            dm = re.match(r"(加仓|观望|减仓|持有|回避|低吸)", decision)
+            if dm:
+                decision = dm.group(1)
         elif part.startswith(("状态", "类型")):
             states.append(re.sub(r"^(?:状态|类型)\s*[:：]?\s*", "", part).strip())
         else:
@@ -335,7 +339,10 @@ def _mainline_debate(lines: list[str]) -> str:
             return
         head_text = cur_title
         pill = ""
-        m = re.search(r"[（(]([^）)]+)[）)]\s*$", head_text)
+        m = re.search(r"[（(](.+)[）)]\s*$", head_text)
+        if m and "）" not in m.group(1)[:-1]:
+            # outermost parens: （状态：共振（强侧）｜决策：观望）
+            pass
         if m:
             pill = _head_pills(m.group(1))
             head_text = head_text[:m.start()].strip()
@@ -451,7 +458,7 @@ def _lowbuy_cards(lines: list[str]) -> str:
             return
         head_text = cur_title
         pill = ""
-        m = re.search(r"[（(]([^）)]+)[）)]\s*$", head_text)
+        m = re.search(r"[（(](.+)[）)]\s*$", head_text)
         if m:
             pill = _head_pills(m.group(1))
             head_text = head_text[:m.start()].strip()
