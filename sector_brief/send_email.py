@@ -133,6 +133,43 @@ def _pill(label: str) -> str:
     )
 
 
+def _decision_pill(label: str) -> str:
+    """Action pill: 加仓 (red) / 观望 (slate) / 减仓 (green)."""
+    if "加仓" in label:
+        fg, bg = "#b91c1c", "#fee2e2"
+    elif "减仓" in label:
+        fg, bg = "#047857", "#d1fae5"
+    else:
+        fg, bg = "#334155", "#e2e8f0"
+    return (
+        f'<span style="display:inline-block;padding:1px 9px;border-radius:999px;font-size:11px;font-weight:800;'
+        f'color:{fg};background:{bg};border:1px solid {fg}33;margin:0 4px 0 0;white-space:nowrap">'
+        f'决策·{html.escape(label)}</span>'
+    )
+
+
+def _head_pills(raw: str) -> str:
+    """Render board-state and decision pills when the head label carries '状态：…｜决策：…'."""
+    parts = [p for p in re.split(r"[｜|]", raw) if p.strip()]
+    out = []
+    decision = ""
+    states = []
+    for part in parts:
+        part = part.strip()
+        if part.startswith(("决策", "操作")):
+            decision = re.sub(r"^(?:决策|操作)\s*[:：]?\s*", "", part).strip()
+        elif part.startswith(("状态", "类型")):
+            states.append(re.sub(r"^(?:状态|类型)\s*[:：]?\s*", "", part).strip())
+        else:
+            states.append(part)
+    for st in states:
+        if st:
+            out.append(_pill(st))
+    if decision:
+        out.append(_decision_pill(decision))
+    return "".join(out)
+
+
 _UP_WORDS = ("上扬", "走高", "走强", "回升", "反弹", "上涨", "涨", "升", "增")
 _DOWN_WORDS = ("下滑", "回落", "走低", "走弱", "下探", "收窄", "下跌", "跌", "降", "减")
 
@@ -300,7 +337,7 @@ def _mainline_debate(lines: list[str]) -> str:
         pill = ""
         m = re.search(r"[（(]([^）)]+)[）)]\s*$", head_text)
         if m:
-            pill = _pill(m.group(1))
+            pill = _head_pills(m.group(1))
             head_text = head_text[:m.start()].strip()
         head_html = _inline(head_text.replace("**", "").strip())
 
@@ -322,6 +359,8 @@ def _mainline_debate(lines: list[str]) -> str:
                 fg, bg, bar = "#0e7490", "#ecfeff", "#0891b2"
             elif "资金" in label:
                 fg, bg, bar = "#6d28d9", "#f5f3ff", "#7c3aed"
+            elif "风险" in label:
+                fg, bg, bar = "#b91c1c", "#fef2f2", "#dc2626"
             else:
                 fg, bg, bar = "#334155", "#f8fafc", "#cbd5e1"
             body_html = _bold_boards(_dir_span(_inline(body)))
@@ -414,7 +453,7 @@ def _lowbuy_cards(lines: list[str]) -> str:
         pill = ""
         m = re.search(r"[（(]([^）)]+)[）)]\s*$", head_text)
         if m:
-            pill = _pill(m.group(1))
+            pill = _head_pills(m.group(1))
             head_text = head_text[:m.start()].strip()
         head_html = _inline(head_text.replace("**", "").strip())
         rows = []
@@ -653,7 +692,7 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
             return out + _bullets(clean, color=UP)
         if title == "风险与证伪":
             return out + _bullets(clean, color=UP)
-        if title == "本期结论":
+        if title in ("本期结论",):
             return out + _callout(" ".join(clean).replace("**", ""), label="本期结论", color="#0f766e")
         return out + _numbered(clean)
 
