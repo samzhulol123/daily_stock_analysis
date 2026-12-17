@@ -227,7 +227,8 @@ def fetch_index_pct_history(days: int = 6) -> dict[str, list[float]]:
             pcts = [round((closes[i] / closes[i - 1] - 1) * 100, 2) for i in range(1, len(closes))]
             if pcts:
                 out[name] = pcts
-        except Exception:  # noqa: BLE001 - per-index best effort
+        except Exception as exc:  # noqa: BLE001 - per-index best effort
+            print(f"[index-flow] {name} failed: {exc}", flush=True)
             continue
     return out
 
@@ -276,7 +277,8 @@ def fetch_index_moneyflow() -> list[dict]:
                 "large_yi": round(last["large"] / 1e8, 1),
                 "main3_yi": round(sum(r["main"] for r in rows[-3:]) / 1e8, 1),
             })
-        except Exception:  # noqa: BLE001 - per-index best effort
+        except Exception as exc:  # noqa: BLE001 - per-index best effort
+            print(f"[index-flow] {name} failed: {exc}", flush=True)
             continue
     return out
 
@@ -325,7 +327,8 @@ def fetch_etf_shares(state_path) -> dict:
                 total_change += chg
                 has_change = True
             out["rows"].append(row)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            print(f"[etf] {name} failed: {exc}", flush=True)
             continue
     if has_change:
         out["total_change_yi"] = round(total_change, 1)
