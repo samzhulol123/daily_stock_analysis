@@ -53,8 +53,8 @@ concurrency:
 jobs:
   brief:
     runs-on: ubuntu-latest
-    # 提前锚点会等到准点（最多等 10 分钟）再生成，留足等待 + 生成的余量
-    timeout-minutes: 25
+    # 多轮并行分析（消息面/技术面/美股 + 两轮多空 + 裁判 + 主笔 + 主编定调）+ 提前锚点等待
+    timeout-minutes: 45
     env:
       # 显式固定为北京时间，避免 runner 默认 UTC 影响任何日志或库的本地时间
       TZ: Asia/Shanghai

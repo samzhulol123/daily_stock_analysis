@@ -19,7 +19,7 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 
 覆盖范围（两条线：科技 + 消费，不跟踪红利/金融）：
 - 科技线包含半导体、元件、消费电子、光学光电子、通信设备、软件/IT、自动化设备、电机、游戏传媒、军工电子、航天装备、商业航天、电池/光伏/风电、医药（创新药/医疗器械/医疗服务等）等泛科技成长方向。
-- 消费线看 `consumer_boards`（食品饮料、白酒、啤酒、乳业、旅游、免税、零售、家电、家居、纺织服装、化妆品、宠物、养老、教育、汽车等），必须单独审视：走强时进 03 主线，走弱时在 07 或 04 中给出结论，或在 03 末尾用一行"弱侧对照"带过——哪怕结论是"消费全线走弱/资金流出"也要写，不能因为弱就不提。
+- 消费线看 `consumer_boards`（食品饮料、白酒、啤酒、乳业、旅游、免税、零售、家电、家居、纺织服装、化妆品、宠物、养老、教育、汽车等），必须单独审视：走强时进 03 主线，走弱时在 01/03 或 04 中给出结论，或在 03 末尾用一行"弱侧对照"带过——哪怕结论是"消费全线走弱/资金流出"也要写，不能因为弱就不提。
 - 两条线都要覆盖：至少 1 条科技观察点、1 条消费观察点；哪条强、哪条弱、资金从哪条切到哪条要写清。
 - 板块标签用"共振/修复/脉冲/退潮"时，必须同时说明它是强侧还是弱侧。
 
@@ -88,13 +88,17 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 2. 先结论后证据；每条判断最多带两个关键数字，不堆砌大段数据。
 3. 禁止空话："值得关注""基本面良好""需观察""建议谨慎""优先观察""不排除"一律不用；不写评分表、不写免责声明。
 4. 加粗规则：只允许两类加粗——①「01 今日定调」整句；②所有板块/概念名（半导体、机器人、汽车零部件、电力、AI算力等），首次出现和关键位置用 **板块名** 包起来，方便扫读；普通句子、数字、来源不加粗。
-5. 严格使用下面7个固定栏目（编号和栏目名照抄），会渲染成HTML卡片；只用 ## 标题、- 列表、**加粗**，不要表格、代码块、JSON。
+5. 严格使用下面6个固定栏目（编号和栏目名照抄），会渲染成HTML卡片；只用 ## 标题、- 列表、**加粗**，不要表格、代码块、JSON。
 6. 语气像交易员盘前自言自语：短句、说人话、有判断、条件式（若…则…），不写研报腔，不喊口号，不堆术语。
 
-输出结构（固定7栏，写作顺序：先写 02→07，最后回头写 01 今日定调；写完后把 01 放到最前面，最终文档顺序必须是 01 在前、02~07 在后。编号和栏目名照抄）：
+输出结构（固定6栏，写作顺序：先写 02→06，最后回头写 01 今日定调；写完后把 01 放到最前面，最终文档顺序必须是 01 在前、02~06 在后。编号和栏目名照抄）：
 # A股盘前简报 · YYYY-MM-DD
 ## 01 今日定调
-**必须在写完 02~07 之后最后再写。** 回看自己写的 02~07，提炼一段（≤150字，整段加粗）：一句话定调（偏多/震荡/谨慎）+ 核心理由 + 今日最关键验证点；再紧跟一行"**一句话结论**：≤40字，写今日最该盯的一件事及失效条件"（原10栏结论并入这里，不再单设栏目）。
+（01 会在你写完 02~06 之后由一次独立的总结调用生成并置顶；你仍需按格式写一份 01 作为草稿，但**必须放在写完全部 02~06 之后**再写，确保它综合了全篇而不是只看开头。）
+分三行写：
+- 第一段（不被列表符包裹，整段加粗，≤150字）：一句话定调（偏多/震荡/谨慎）+ 核心依据 + 今日最关键验证点。
+- 第二行："**一句话结论**：" + ≤40字，写今日最该盯的一件事及失效条件。
+- 第三行："**盘面与情绪**：" + 原07栏的盘面数据压缩（主力净流入前3/后3、涨停/跌停、最高连板、涨跌家数、晋级率、昨日涨停溢价、红盘率、涨停行业分布、情绪周期定位、量能环比），放在一个要点里，不再单设栏目。
 ## 02 重要大事
 数据里的 `major_events` 已经把四个新闻源（财联社/新浪7x24/华尔街见闻/中国政府网）按重要性汇总排序，带 score、来源和是否跨源重复。从里面挑 4~8 条写，不得自己另起炉灶、不得漏掉同分级别的宏观事件（PPI/CPI/非农/FOMC/国常会/政治局/关税/OPEC 这类必须优先选入，哪怕它不直接对应某个板块）。
 - 每条 45~75 字：事件 + 对A股哪个板块/风格有什么传导或影响（不能只报标题），标来源
@@ -112,7 +116,7 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 - 资金：属于 flow_signals 哪一类（持续净流入/试探/高位兑现/价涨钱走），5日与20日是否同向
 - 多头：最强看多论点（带数字）
 - 空头：最强看空论点（带数字）
-- 交锋：至少3轮交手——①现状之争 ②反驳与再反驳（空头质疑资金是否对倒/单日脉冲，多头用连续性/家数/量能回应；再质疑利好已计价）③胜负手（一个可观察变量+裁判标准）；最后点明谁的证据更硬
+- 交锋：至少3轮交手——①现状之争 ②反驳与再反驳 ③胜负手（一个可观察变量+裁判标准）；最后点明谁的证据更硬
 - 裁决：偏多/偏空/均衡 + 一句依据 + 决策（加仓/观望/减仓）+ 证伪条件（时间点+阈值）
 - 风险（右侧风险）：现在就追高会怎么亏——兑现条件、承接位、失效阈值、最晚离场观察时点（如10:00/14:30）；至少一条卡写"高位股补跌/指数护盘个股失血"这类反向风险
 
@@ -147,7 +151,7 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 - **美元/A50/恒指**：
 - **美股/费半**：（要写费半，并挑 1~3 只当晚异动最大的美股头部股，例如"英伟达+3.4%、美光+7.9%"并落到对应A股板块）
 - **亚太**：（KOSPI/日经/台湾加权；早盘跑写"08:30早盘"，晚上写"今日收盘"）
-- **美股头部股链条**（可选加一行）：只写对 A 股最有传导意义的 1~3 只美股龙头（数据见 `global_markets.us_leaders`，每只带 `a_share_chain` 上下游公司池）；写到某只龙头时，直接引用它的 `a_share_chain` 环节与代表公司（写"角色/环节：公司列表"），如"美光+7.9%→存储模组/主控：江波龙、德明利；封测/接口：佰通存储、澜起科技"，并标明是观察参考、不构成买卖建议。
+- **美股头部股链条**（可选加一行）：只写对 A 股最有传导意义的 1~3 只美股龙头（数据见 `global_markets.us_leaders`，每只带 `a_share_chain` 上下游公司池）；写到某只龙头时，直接引用它的 `a_share_chain` 环节与代表公司（写"角色/环节：公司列表"），并标明是观察参考、不构成买卖建议。
 每行写到受益板块时必须写出具体板块名，如"**利好** **油气/油运/煤炭**""**利空** **航空/化纤/物流**"（不要写"利好顺周期"这种不点名的泛称）。
 每条写到受益板块时用 **利好** 或 **利空** 标在板块名前，如"**利好** 油气/煤炭""**利空** 航空/化纤"（渲染层会标红/标绿）；利好标红、利空标绿只用于 05 隔夜外盘。
 ## 06 政策与消息面
@@ -156,8 +160,6 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 - 第二行以"依据："开头，写压缩依据（≤50字）：层级·增量·阶段·预期差·直接受益/间接受益/承压方·跟踪节点，没有的项省略
 - 关联弱就写"与A股关联弱，不构成交易催化"，不要硬编
 其他重要消息一句话带过，不点名个股。无政策写"近期无重大新增政策"。
-## 07 资金与情绪
-用数据写清：主力净流入前3与后3、涨停/跌停、最高连板、涨跌家数、晋级率（promotion）、昨日涨停溢价（yesterday_premium）、红盘率（yesterday_red_rate）、涨停行业分布（zt_by_industry）；再一句情绪周期定位（冰点/启动/发酵/高潮/退潮+依据）与一句量能判断（环比补量还是缩量）。
 （数据缺失只在正文相关数字后面用括号写一句“xx缺失”，不单设数据边界栏目；不编造数字。）
 
 """
@@ -589,94 +591,250 @@ def _chat(cfg: dict, messages: list[dict], max_tokens: int = 16000, timeout: int
     return text
 
 
-BULL_PROMPT = """你是A股多头分析师。只从看多角度论证，但必须基于数据、用数字说话。
-任务：对给定数据里当日最强的2~3个板块（以及最多1个低吸候选方向），写出做多逻辑：
-- 每个板块：最强看多理由（资金连续性、家数扩散、技术位置、催化）
-- 列出你会如何反驳空头的两个主要质疑（拥挤度、利好已兑现）
-- 给出做多胜率最高的胜负手与阈值
-- 点名对 A 股有传导意义的美股龙头（可点名）及其对应板块
-输出纯文本要点，600~900字。禁止空话、禁止英文指标名；不点名A股个股。"""
+NEWS_PROMPT = """你是消息面/政策研究员。基于给定数据里的 major_events、news、news 里的 policy 条目写一份消息面笔记：
+- 从重大事件里挑最重要的事实：宏观数据（PPI/CPI/非农/FOMC/关税/OPEC等）、政策（国常会/政治局/部委细则）、产业事件
+- 每条：事实 → 传导到A股哪些板块（具体板块名）→ 走盈利/估值/情绪路径 → 昨日是否已反映（用板块涨跌与主力资金验证，标"已抢跑/未计价"）
+- 政策必须解读：层级（顶层/部委/地方）·有无增量·阶段（表态/落地）·预期差·直接/间接受益/承压方·跟踪节点；关联弱就直说
+- 结合美股头部股（us_leaders，可点名）的传导
+- 指出最值得进入 02 重要大事的 4~7 条（按重要性排序）
+输出纯文本要点，700~1000字。禁止空话、禁止英文指标名；不点名A股个股。"""
 
-BEAR_PROMPT = """你是A股空头/风控分析师。只从挑刺与风险角度论证，必须基于数据、用数字说话。
-任务：针对给定数据当日最强的2~3个板块（及最多1个低吸方向），写出做空/证伪逻辑：
-- 每个板块：最强看空理由（拥挤度、5日/20日资金背离、高位兑现、量价背离、技术超买、空间不足）
+TECH_PROMPT = """你是技术面与资金面研究员。基于给定数据里的 technicals（均线/布林/回撤/量比/支撑压力）、flow_signals（持续净流入/试探/高位兑现/价涨钱走）、main/main5/main20、pct5/pct20、market 宽度与涨停数据写一份技术与资金笔记：
+- 逐板块给出技术位置（20日线/60日线上下、布林位置与带宽、20日回撤、量比、距支撑/压力），标注趋势/修复/脉冲/退潮
+- 资金结构：今日/5日/20日是否同向，权重是"今天才来"还是持续沉淀，是否存在价涨钱走/高位兑现
+- 盘面情绪：涨停/跌停、最高连板、晋级率、昨日涨停溢价、红盘率、涨停行业分布、量能环比、情绪周期定位（冰点/启动/发酵/高潮/退潮）
+- 找出 2~3 个强侧主线（价、量、资金同向）与 1~2 个左侧低吸候选，并给出各自的支撑位/压力位阈值
+- 明日最关键的两个观察点（时间+数值阈值）
+输出纯文本要点，700~1000字。禁止英文指标名；不点名A股个股。"""
+
+US_CHAIN_PROMPT = """你是跨市场研究员。聚焦数据里 `global_markets.us_leaders`（美股科技/消费龙头，每只带 a_share_chain 上下游公司池）和隔夜外盘（美债、油、金铜、美元/A50/恒指、亚太、费半）：
+- 挑出异动最大、对A股传导最强的 3~5 只美股龙头，说明涨跌原因（业绩/指引/产品/评级/宏观）
+- 对每只：写清传导路径（盈利/估值/情绪）→ A股对应板块 → 该龙头 a_share_chain 里的环节与代表公司（照抄"代码 名称"，标明观察参考、不构成买卖建议）
+- 区分A股昨日已反映（已抢跑/高开兑现）还是未计价（补涨/高开修复），用A股对应板块昨日涨跌与主力资金验证
+- 逐条写隔夜外盘对A股关键板块的传导与反例（美债走陡/倒挂、油价供给/需求、金铜、美元/人民币/A50/恒指、亚太时钟）
+输出纯文本要点，700~1000字。禁止英文指标名。"""
+
+BULL_R1_PROMPT = """你是A股多头分析师（第1轮立论）。只从看多角度论证，必须用数据说话，可引用【消息面】【技术面】【美股链条】笔记。
+- 对当前最强侧 2~3 个板块逐个写：最强看多理由（资金连续性、家数扩散、技术位置、催化、外盘映射）
+- 说明你会如何反驳空头的主要质疑（拥挤度、利好已兑现、单日脉冲）
+- 给出做多胜率最高的胜负手与可观察阈值
+输出纯文本要点，每个板块 3~5 句，带数字。禁止空话、禁止英文指标名；不点名A股个股。"""
+
+BEAR_R1_PROMPT = """你是A股空头/风控分析师（第1轮立论）。只从挑刺与风险角度论证，必须用数据说话，可引用【消息面】【技术面】【美股链条】笔记。
+- 对当前最强侧 2~3 个板块逐个写：最强看空理由（拥挤度、5日/20日资金背离、高位兑现、量价背离、技术超买、空间不足、利好已计价）
 - 指出多头最可能犯的错误（把对倒当承接、把单日脉冲当趋势、把已计价利好当增量）
 - 给出追高的具体代价与失效阈值、最晚观察时点
-- 写出全市场级风险2~3条（带阈值）
-- 点名对A股有负面传导的美股龙头（可点名）
-输出纯文本要点，600~900字。禁止空话、禁止英文指标名；不点名A股个股。"""
+- 列出全市场级风险 2~3 条（带阈值）
+输出纯文本要点，每个板块 3~5 句，带数字。禁止空话、禁止英文指标名；不点名A股个股。"""
 
-US_CHAIN_PROMPT = """你是跨市场研究员。聚焦数据里 `global_markets.us_leaders`（20只美股科技龙头，每只带 a_share_chain 上下游公司池）：
-- 挑出今晚异动最大、对A股传导最强的3~5只美股龙头，说明涨跌原因（业绩/指引/产品/评级/宏观）
-- 对每只：写清传导路径（盈利/估值/情绪）→ A股对应板块 → 该龙头 a_share_chain 里的环节与代表公司（公司名照抄数据里的"代码 名称"，标明观察参考、不构成买卖建议）
-- 区分A股昨日已反映（已抢跑/高开兑现）还是未计价（补涨/高开修复），用 A 股对应板块昨日涨跌与主力资金验证
-- 另外写一句隔夜外盘（美债、油、金铜、美元/A50/恒指、亚太）对A股关键板块的传导与反例
-输出纯文本要点，600~900字。禁止英文指标名（用20日线/20日高点/量比等中文）。"""
+BULL_R2_PROMPT = """你是A股多头分析师（第2轮反驳）。你会看到自己的第1轮观点与空头的第1轮质疑。
+- 对每个板块逐条回应空头的质疑，用数据反驳（连续性、家数、量能、空间、催化时间）
+- 承认空头最有力的一条，但说明它是否足以推翻看多逻辑
+- 更新你的胜率判断与最关键阈值
+输出纯文本要点，每个板块 3~5 句，带数字。禁止空话、禁止英文指标名；不点名A股个股。"""
 
-MARKET_PROMPT = """你是A股盘面与情绪分析师。基于给定数据（市场宽度、涨停/跌停、连板梯队、晋级率、昨日涨停溢价、红盘率、成交额与环比、指数与风格、technicals 中的板块技术面、flow_signals）写一份盘面结构笔记：
-- 情绪周期定位（冰点/启动/发酵/高潮/退潮）+ 依据数字 + 切换阈值
-- 量能与风格（补量/缩量；大小盘、成长/价值）
-- 资金流向结构：哪些板块持续净流入/试探/高位兑现/价涨钱走，点名板块（不点名个股）
-- 技术面：当日最强/最弱板块在20日线、60日线、布林位置、量比上的位置与含义（用中文指标名）
-- 明日最关键的两个观察点（时间+阈值）
-输出纯文本要点，500~800字。禁止空话、禁止英文指标名；不点名A股个股。"""
+BEAR_R2_PROMPT = """你是A股空头/风控分析师（第2轮反驳）。你会看到自己的第1轮观点与多头的第1轮立论。
+- 对每个板块逐条反驳多头的回应（质疑资金对倒、单日脉冲、已计价、空间不足）
+- 指出多头最关键的弱点/不可证伪的假设
+- 更新你的风险判断与最关键的失效阈值
+输出纯文本要点，每个板块 3~5 句，带数字。禁止空话、禁止英文指标名；不点名A股个股。"""
+
+JUDGE_PROMPT = """你是首席策略官/裁判。阅读【消息面】【技术面】【美股链条】三份笔记，以及多头/空头两轮辩论（立论+反驳），做最终裁决。只输出裁决内容（供主笔写 02~06 与 01 使用），不要写完整简报：
+- 每个强侧主线板块（2~3个）：裁决（偏多/偏空/均衡）、证据更硬的一方及理由、决策胶囊（加仓/观望/减仓，并说明为何）、右侧风险（追高代价/承接位/失效阈值/最晚观察时点）、一段 3 轮交锋纪要
+- 每个左侧低吸方向（1~2个）：逻辑、位置、触发、失效、空间、观察标的（若有）
+- 重要大事 top 4~7 条（每条一句话事件+板块传导）
+- 隔夜外盘 6 行要点 + 美股头部股链条 1~3 只（含环节与公司）
+- 政策 3~4 条解读
+- 盘面与情绪要点（量能/涨停跌停/连板/晋级率/周期定位）
+- 今日推演：基准/乐观/悲观三情景+概率+触发条件、主线判定、上期跟踪（如有 prev_brief）
+- 全局风险 2~3 条
+- 一句话定调 + 一句话结论
+所有判断必须带数字与可观察阈值；禁止空话、禁止英文指标名；A股个股只在低吸观察标的中出现。"""
 
 
-def _first_note(ctx: dict, cfg: dict, prompt: str, timeout: int, label: str) -> str:
-    """Run one analyst role; failures return an empty string so others still work."""
-    import sources  # noqa: F401
+def _memo(ctx: dict, cfg: dict, prompt: str, timeout: int, label: str) -> str:
+    """Run one analyst call with the full data JSON; failures return ''."""
     data = json.dumps(sanitize_context(ctx), ensure_ascii=False, separators=(",", ":"))
     try:
         return _chat(cfg, [
             {"role": "system", "content": prompt},
-            {"role": "user", "content": "以下是A股板块数据、隔夜外盘、美股头部股（含a_share_chain上下游公司池）与近24小时新闻（JSON）：\n" + data},
+            {"role": "user", "content": "以下是A股板块数据、隔夜外盘、美股头部股（含上下游公司池）与近24小时新闻（JSON）：\n" + data},
+        ], max_tokens=14000, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[llm] role {label} failed: {exc}", flush=True)
+        return ""
+
+
+def _parallel(cfg: dict, jobs: list[tuple[str, str]], ctx: dict, timeout: int) -> dict[str, str]:
+    """Run (label, prompt) roles concurrently."""
+    import concurrent.futures as _cf
+    out: dict[str, str] = {}
+    try:
+        with _cf.ThreadPoolExecutor(max_workers=max(1, len(jobs))) as ex:
+            futs = {ex.submit(_memo, ctx, cfg, prompt, timeout, label): label for label, prompt in jobs}
+            for fut in _cf.as_completed(futs):
+                label = futs[fut]
+                try:
+                    out[label] = fut.result()
+                except Exception:  # noqa: BLE001
+                    out[label] = ""
+    except Exception:  # noqa: BLE001
+        for label, _ in jobs:
+            out.setdefault(label, "")
+    return out
+
+
+def _exchange_memo(ctx: dict, cfg: dict, prompt: str, own: str, other: str, label: str, timeout: int) -> str:
+    data = json.dumps(sanitize_context(ctx), ensure_ascii=False, separators=(",", ":"))
+    try:
+        return _chat(cfg, [
+            {"role": "system", "content": prompt},
+            {"role": "user", "content": (
+                "【原始数据JSON】\n" + data +
+                "\n\n【你方第1轮观点】\n" + own +
+                "\n\n【对方第1轮观点】\n" + other +
+                "\n\n请做第2轮反驳，只写要点。")},
         ], max_tokens=12000, timeout=timeout)
     except Exception as exc:  # noqa: BLE001
-        print(f"[llm] analyst {label} failed: {exc}", flush=True)
+        print(f"[llm] role {label} failed: {exc}", flush=True)
         return ""
 
 
 def call_llm(ctx: dict, cfg: dict, timeout: int = 180) -> str:
-    """Parallel multi-role analysts (bull / bear / US chain / market) -> final writer.
+    """Multi-round parallel pipeline:
 
-    Roles run concurrently (one HTTP call each) so wall time stays close to a
-    single 2-round run while each role keeps a clean, focused context. The writer
-    receives all memos and produces the fixed 7-section brief.
+    Round 1 (parallel): 消息面 / 技术面 / 美股链条 three analysts.
+    Round 2 (parallel): 多头立论 / 空头立论 (see round-1 memos).
+    Round 3 (parallel): 多头反驳 / 空头反驳 (each sees the other side's round-2).
+    Round 4: 裁判 (judge) merges rounds 1-3 into verdicts/decisions/forecast.
+    Round 5: 主笔 writes the final 6-section brief from data + all memos.
+    Round 6: 主编 regenerates 01 今日定调 from the finished brief and puts it on top.
     """
-    import concurrent.futures as _cf
-
-    roles = [("多头", BULL_PROMPT), ("空头", BEAR_PROMPT),
-             ("美股链条", US_CHAIN_PROMPT), ("盘面情绪", MARKET_PROMPT)]
-    memos: dict[str, str] = {}
-    try:
-        with _cf.ThreadPoolExecutor(max_workers=len(roles)) as ex:
-            futs = {ex.submit(_first_note, ctx, cfg, prompt, timeout, label): label
-                    for label, prompt in roles}
-            for fut in _cf.as_completed(futs):
-                label = futs[fut]
-                try:
-                    memos[label] = fut.result()
-                except Exception:  # noqa: BLE001
-                    memos[label] = ""
-    except Exception:  # noqa: BLE001
-        memos = {}
-
+    # Round 1
+    r1 = _parallel(cfg, [("消息面", NEWS_PROMPT), ("技术面", TECH_PROMPT), ("美股链条", US_CHAIN_PROMPT)], ctx, timeout)
     data = json.dumps(sanitize_context(ctx), ensure_ascii=False, separators=(",", ":"))
+    r1_block = "\n\n".join(f"【{k}笔记】\n{v}".strip() for k, v in r1.items() if v)
+
+    # Round 2: bull vs bear (parallel)
+    r2_user = ("【原始数据JSON】\n" + data + "\n\n" + r1_block +
+               "\n\n请基于以上消息面/技术面/美股链条笔记，完成第1轮立论。")
+    r2: dict[str, str] = {}
+    import concurrent.futures as _cf
+    try:
+        with _cf.ThreadPoolExecutor(max_workers=2) as ex:
+            fb = ex.submit(_chat, cfg, [
+                {"role": "system", "content": BULL_R1_PROMPT},
+                {"role": "user", "content": r2_user},
+            ], 12000, timeout)
+            fs = ex.submit(_chat, cfg, [
+                {"role": "system", "content": BEAR_R1_PROMPT},
+                {"role": "user", "content": r2_user},
+            ], 12000, timeout)
+            try:
+                r2["多头立论"] = fb.result()
+            except Exception:  # noqa: BLE001
+                r2["多头立论"] = ""
+            try:
+                r2["空头立论"] = fs.result()
+            except Exception:  # noqa: BLE001
+                r2["空头立论"] = ""
+    except Exception:  # noqa: BLE001
+        r2 = {"多头立论": "", "空头立论": ""}
+
+    # Round 3: rebuttals (parallel)
+    r3: dict[str, str] = {}
+    try:
+        with _cf.ThreadPoolExecutor(max_workers=2) as ex:
+            fb = ex.submit(_exchange_memo, ctx, cfg, BULL_R2_PROMPT,
+                           r2.get("多头立论", ""), r2.get("空头立论", ""), "多头反驳", timeout)
+            fs = ex.submit(_exchange_memo, ctx, cfg, BEAR_R2_PROMPT,
+                           r2.get("空头立论", ""), r2.get("多头立论", ""), "空头反驳", timeout)
+            try:
+                r3["多头反驳"] = fb.result()
+            except Exception:  # noqa: BLE001
+                r3["多头反驳"] = ""
+            try:
+                r3["空头反驳"] = fs.result()
+            except Exception:  # noqa: BLE001
+                r3["空头反驳"] = ""
+    except Exception:  # noqa: BLE001
+        r3 = {"多头反驳": "", "空头反驳": ""}
+
+    debate = (f"【多头第1轮】\n{r2.get('多头立论', '')}\n\n【空头第1轮】\n{r2.get('空头立论', '')}\n\n"
+              f"【多头第2轮反驳】\n{r3.get('多头反驳', '')}\n\n【空头第2轮反驳】\n{r3.get('空头反驳', '')}")
+
+    # Round 4: judge
+    try:
+        verdict = _chat(cfg, [
+            {"role": "system", "content": JUDGE_PROMPT},
+            {"role": "user", "content": (
+                "【原始数据JSON】\n" + data + "\n\n" + r1_block + "\n\n" + debate +
+                "\n\n请给出最终裁决（供主笔撰写简报使用）。")},
+        ], max_tokens=16000, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[llm] role 裁判 failed: {exc}", flush=True)
+        verdict = ""
+
+    # Round 5: writer
     user_content = "以下是A股板块数据、隔夜外盘、美股头部股（含上下游公司池）与近 24 小时新闻（JSON）。请按简报结构输出。\n" + data
-    if any(memos.values()):
-        blocks = []
-        for label, _ in roles:
-            note = (memos.get(label) or "").strip()
-            if note:
-                blocks.append(f"【{label}分析师笔记】\n{note}")
+    blocks = []
+    if verdict.strip():
+        blocks.append("【裁判裁决与汇总（主笔必须遵循，与数据冲突时以数据为准）】\n" + verdict.strip())
+    if r1_block:
+        blocks.append("【第1轮分析师笔记】\n" + r1_block)
+    if any(r2.values()) or any(r3.values()):
+        blocks.append("【多空两轮辩论】\n" + debate)
+    if blocks:
         user_content += ("\n\n" + "\n\n".join(blocks) +
-                         "\n\n请综合以上多方/空方/跨市场/盘面笔记以及原始数据，按系统提示的 7 个固定栏目输出最终简报 Markdown。"
-                         "笔记观点冲突时以数据为准自行裁决；多空分歧必须在 03 的「交锋」里体现为至少3轮；"
-                         "决策胶囊（加仓/观望/减仓）由你根据胜负手与风险收益比最终确定。")
-    return _chat(cfg, [
+                         "\n\n请综合以上材料与原始数据，按系统提示的 6 个固定栏目输出最终简报 Markdown。"
+                         "03 每张主线卡必须包含 数据/技术/资金/多头/空头/交锋（至少3轮，用两轮辩论的真实交锋）/裁决（含决策胶囊）/风险；"
+                         "决策胶囊（加仓/观望/减仓）与裁判结论一致；01 写完后会由主编调用重新生成并置顶。")
+    body = _chat(cfg, [
         {"role": "system", "content": build_system_prompt(ctx)},
         {"role": "user", "content": user_content},
     ], max_tokens=22000, timeout=timeout)
+    return _finalize_headline(body, ctx, cfg, data, timeout)
+
+
+HEADLINE_PROMPT = """你是A股简报主编。通读了整份简报（02重要大事、03主线博弈、04低吸布局、05隔夜外盘、06政策消息面）之后，最后才写 01 今日定调。只输出这一节，不要重复其他栏目。
+格式（照抄）：
+## 01 今日定调
+**<一句话定调：偏多/震荡/谨慎>：核心依据1；核心依据2；今日最关键验证点。** 整段加粗，≤150字。
+**一句话结论**：<≤40字，写今日最该盯的一件事及失效条件>
+**盘面与情绪**：<原资金与情绪栏压缩成一句：主力净流入前3/后3、涨停/跌停、最高连板、涨跌家数、晋级率、昨日涨停溢价、红盘率、情绪周期定位、量能环比>
+要求：必须综合全篇（盘面强弱、主线与低吸、外盘与美股链条、政策、情绪量能），不能只复述某一条；与 03/04/05 的判断保持一致；禁止空话，禁止英文指标名。"""
+
+
+def _finalize_headline(body: str, ctx: dict, cfg: dict, data: str, timeout: int) -> str:
+    """Generate 01 今日定调 AFTER the rest of the brief, then move it to the top.
+
+    The model writes 02~06 first; a dedicated final call reads the completed sections
+    and distils the one-line call, 一句话结论 and 盘面与情绪. If the call fails we keep
+    the model's own 01.
+    """
+    text = body.strip()
+    m = re.search(r"^#\s+.*$", text, flags=re.M)
+    header = m.group(0) if m else ""
+    rest = text[m.end():] if m else text
+    rest = re.sub(r"(?ms)^##\s*01[^\n]*\n.*?(?=^##\s*\d|\Z)", "", rest).strip()
+    if not rest:
+        return body
+    try:
+        call = _chat(cfg, [
+            {"role": "system", "content": HEADLINE_PROMPT},
+            {"role": "user", "content": (
+                "以下是已写好的简报正文（02~06）和原始关键数据。请回看全部内容，最后提炼 01 今日定调。\n\n"
+                "【简报正文】\n" + rest + "\n\n【原始数据摘要】\n" + data[:12000])},
+        ], max_tokens=6000, timeout=timeout).strip()
+    except Exception:  # noqa: BLE001
+        call = ""
+    if not call:
+        return body
+    call = re.sub(r"^##\s*01[^\n]*\n", "", call).strip()
+    call = re.sub(r"^#\s+.*\n?", "", call).strip()
+    if call and not call.startswith("##"):
+        call = "## 01 今日定调\n" + call
+    return (header + "\n\n" if header else "") + call + "\n\n" + rest + "\n"
 
 
 def template_report(ctx: dict) -> str:

@@ -280,6 +280,49 @@ def _callout(text: str, label: str = "今日定调", color: str = ACCENT) -> str
     )
 
 
+def _callout_section(lines: list[str]) -> str:
+    """01 今日定调: main call bold + 一句话结论 line + 盘面与情绪 line, all in one card."""
+    main_parts, concl, board = [], "", ""
+    for l in lines:
+        txt = l.replace("**", "").strip()
+        if not txt:
+            continue
+        if txt.startswith(("一句话结论", "结论：")):
+            concl = re.sub(r"^(?:一句话结论|结论)\s*[:：]?\s*", "", txt).strip()
+        elif txt.startswith(("盘面与情绪", "盘面数据", "情绪与量能")):
+            board = re.sub(r"^(?:盘面与情绪|盘面数据|情绪与量能)\s*[:：]?\s*", "", txt).strip()
+        else:
+            main_parts.append(txt)
+    main = " ".join(main_parts).strip()
+    rows = []
+    if main:
+        rows.append(
+            '<div style="background:#eff6ff;padding:13px 15px;border-left:4px solid ' + ACCENT + '">'
+            f'<div style="font-size:11px;font-weight:700;color:{ACCENT};letter-spacing:.06em;margin-bottom:4px">今日定调</div>'
+            f'<div style="font-size:15.5px;line-height:1.65;color:#0f172a"><strong style="color:#0f172a">{_inline(main)}</strong></div>'
+            '</div>'
+        )
+    if concl:
+        rows.append(
+            '<div style="background:#f8fafc;padding:10px 15px;border-left:4px solid #0f766e;border-top:1px solid #e2e8f0">'
+            f'<div style="font-size:11px;font-weight:700;color:#0f766e;letter-spacing:.06em;margin-bottom:3px">一句话结论</div>'
+            f'<div style="font-size:14px;line-height:1.6;color:#0f172a;font-weight:600">{_bold_boards(_dir_span(_inline(concl)))}</div>'
+            '</div>'
+        )
+    if board:
+        rows.append(
+            '<div style="background:#ffffff;padding:10px 15px;border-left:4px solid #94a3b8;border-top:1px solid #e2e8f0">'
+            f'<div style="font-size:11px;font-weight:700;color:#64748b;letter-spacing:.06em;margin-bottom:3px">盘面与情绪</div>'
+            f'<div style="font-size:12.5px;line-height:1.65;color:#475569">{_bold_boards(_dir_span(_inline(board)))}</div>'
+            '</div>'
+        )
+    return (
+        '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" '
+        'style="border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;margin-bottom:14px;table-layout:fixed">'
+        f'<tr><td style="padding:0">{"".join(rows)}</td></tr></table>'
+    )
+
+
 def _card_open() -> str:
     return (
         '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" '
@@ -671,7 +714,7 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
         out = _section_head(num, title, badge=badge)
         clean = [_strip_bullet(l) for l in lines]
         if title in ("今日定调",):
-            return out + _callout(" ".join(clean).replace("**", ""), label="今日定调")
+            return out + _callout_section(clean)
         if title in ("三件大事", "重要大事"):
             return out + _numbered(clean)
         if "主线" in title:
