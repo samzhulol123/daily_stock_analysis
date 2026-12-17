@@ -281,16 +281,30 @@ def _callout(text: str, label: str = "今日定调", color: str = ACCENT) -> str
 
 
 def _callout_section(lines: list[str]) -> str:
-    """01 今日定调: main call bold + 一句话结论 line + 盘面与情绪 line, all in one card."""
-    main_parts, concl, board = [], "", ""
+    """01 今日定调: main call + 一句话结论 + 盘面与情绪 + 今日推演 + 全局风险."""
+    main_parts, concl, board, glob = [], "", "", ""
+    trends: list[str] = []
+    in_trends = False
     for l in lines:
         txt = l.replace("**", "").strip()
         if not txt:
             continue
         if txt.startswith(("一句话结论", "结论：")):
+            in_trends = False
             concl = re.sub(r"^(?:一句话结论|结论)\s*[:：]?\s*", "", txt).strip()
         elif txt.startswith(("盘面与情绪", "盘面数据", "情绪与量能")):
+            in_trends = False
             board = re.sub(r"^(?:盘面与情绪|盘面数据|情绪与量能)\s*[:：]?\s*", "", txt).strip()
+        elif txt.startswith("今日推演"):
+            in_trends = True
+            rest = re.sub(r"^今日推演\s*[:：]?\s*", "", txt).strip()
+            if rest:
+                trends.append(rest)
+        elif txt.startswith("全局风险"):
+            in_trends = False
+            glob = re.sub(r"^全局风险\s*[:：]?\s*", "", txt).strip()
+        elif in_trends:
+            trends.append(txt)
         else:
             main_parts.append(txt)
     main = " ".join(main_parts).strip()
@@ -299,7 +313,7 @@ def _callout_section(lines: list[str]) -> str:
         rows.append(
             '<div style="background:#eff6ff;padding:13px 15px;border-left:4px solid ' + ACCENT + '">'
             f'<div style="font-size:11px;font-weight:700;color:{ACCENT};letter-spacing:.06em;margin-bottom:4px">今日定调</div>'
-            f'<div style="font-size:15.5px;line-height:1.65;color:#0f172a"><strong style="color:#0f172a">{_inline(main)}</strong></div>'
+            f'<div style="font-size:15.5px;line-height:1.7;color:#0f172a"><strong style="color:#0f172a">{_inline(main)}</strong></div>'
             '</div>'
         )
     if concl:
@@ -313,7 +327,24 @@ def _callout_section(lines: list[str]) -> str:
         rows.append(
             '<div style="background:#ffffff;padding:10px 15px;border-left:4px solid #94a3b8;border-top:1px solid #e2e8f0">'
             f'<div style="font-size:11px;font-weight:700;color:#64748b;letter-spacing:.06em;margin-bottom:3px">盘面与情绪</div>'
-            f'<div style="font-size:12.5px;line-height:1.65;color:#475569">{_bold_boards(_dir_span(_inline(board)))}</div>'
+            f'<div style="font-size:12.5px;line-height:1.7;color:#475569">{_bold_boards(_dir_span(_inline(board)))}</div>'
+            '</div>'
+        )
+    if trends:
+        tr_html = "".join(
+            f'<div style="font-size:12.5px;line-height:1.7;color:#334155;margin:2px 0">{_bold_boards(_dir_span(_inline(x)))}</div>'
+            for x in trends
+        )
+        rows.append(
+            '<div style="background:#ffffff;padding:10px 15px;border-left:4px solid ' + ACCENT + ';border-top:1px solid #e2e8f0">'
+            f'<div style="font-size:11px;font-weight:700;color:{ACCENT};letter-spacing:.06em;margin-bottom:3px">今日推演</div>'
+            f'{tr_html}</div>'
+        )
+    if glob:
+        rows.append(
+            '<div style="background:#fffbfb;padding:10px 15px;border-left:4px solid ' + DOWN + ';border-top:1px solid #e2e8f0">'
+            f'<div style="font-size:11px;font-weight:700;color:{DOWN};letter-spacing:.06em;margin-bottom:3px">全局风险</div>'
+            f'<div style="font-size:12.5px;line-height:1.7;color:#475569">{_bold_boards(_dir_span(_inline(glob)))}</div>'
             '</div>'
         )
     return (
@@ -657,6 +688,10 @@ def _policy_rows(items: list[str]) -> str:
 
     rows = []
     for headline, evidence in blocks:
+        if "｜" in headline:
+            parts = re.split(r"｜", headline, maxsplit=1)
+            if len(parts) == 2 and not evidence:
+                headline, evidence = parts[0], parts[1]
         head_text = headline.replace("**", "").strip()
         ev_text = evidence.replace("**", "").strip()
         # Drop a leading "依据：" because the body block already prints a 依据 label.
@@ -687,6 +722,55 @@ def _policy_rows(items: list[str]) -> str:
     return "".join(rows)
 
 
+def _yesterday_and_global(lines: list[str]) -> str:
+    """02 昨日A股与外盘: A-share summary block (3-4 bullets) + external data rows."""
+    a_rows: list[str] = []
+    ext_rows: list[str] = []
+    a_labels = ("大盘", "资金", "杠杆与ETF", "杠杆", "ETF", "昨日A股", "盘面")
+    for item in lines:
+        if not item:
+            continue
+        plain = item.replace("**", "").strip()
+        if any(plain.startswith(lbl) for lbl in a_labels):
+            a_rows.append(item)
+        else:
+            ext_rows.append(item)
+    out = []
+    if a_rows:
+        out.append(
+            '<div style="font-size:11px;font-weight:700;color:#0f766e;letter-spacing:.06em;margin:2px 0 4px">昨日A股（大盘 · 资金 · 杠杆/ETF）</div>'
+        )
+        out.append(_bullets(a_rows, color="#0f766e"))
+    if ext_rows:
+        out.append(
+            '<div style="font-size:11px;font-weight:700;color:#0f766e;letter-spacing:.06em;margin:12px 0 4px">隔夜外盘（含美股头部股链条）</div>'
+        )
+        out.append(_data_rows(ext_rows))
+    return "".join(out)
+
+
+def _numbered_with_policy(items: list[str]) -> str:
+    """03 重要大事（含政策）: numbered events + inline policy cards (no standalone heading)."""
+    events: list[str] = []
+    policy: list[str] = []
+    for it in items:
+        s = it.strip()
+        if not s:
+            continue
+        plain = s.replace("**", "").strip()
+        if plain.startswith("【"):
+            policy.append(s)
+        else:
+            events.append(s)
+    out = _numbered(events) if events else ""
+    if policy:
+        out += (
+            '<div style="font-size:11.5px;color:#64748b;margin:10px 0 4px">政策：结论（彩色条）在上，依据（白底小字）在下</div>'
+        )
+        out += _policy_rows(policy)
+    return out
+
+
 def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: str = "盘前") -> str:
     b = Brief.parse(markdown, date=date, board_date=board_date, session_cn=session_cn)
     plain_chars = len(re.sub(r"\s", "", markdown))
@@ -709,16 +793,16 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
         elif "左侧" in title:
             badge = ('<span style="display:inline-block;margin-left:6px;padding:1px 8px;border-radius:999px;'
                      'background:#f5f3ff;color:#6d28d9;font-size:11px;font-weight:700;vertical-align:middle">左侧·低吸</span>')
-        # Models sometimes append a session note like "今日推演（明日）"; strip it for display.
         title = re.sub(r"\s*[（(][^）)]*[）)]\s*$", "", title).strip()
         out = _section_head(num, title, badge=badge)
         clean = [_strip_bullet(l) for l in lines]
         if title in ("今日定调",):
             return out + _callout_section(clean)
+        if title in ("昨日A股与外盘", "昨日A股与外盘（含隔夜外盘）"):
+            return out + _yesterday_and_global(clean)
         if title in ("三件大事", "重要大事", "重要大事（含政策）", "重要大事(含政策)"):
-            return out + _numbered(clean)
+            return out + _numbered_with_policy(clean)
         if "主线" in title:
-            # Keep __SUB__ markers: _mainline_debate needs them.
             raw_lines = [_strip_bullet(l) if not (l.startswith("__SUB__") or l.startswith("__FORECAST__")) else l for l in lines]
             return out + _mainline_debate(raw_lines)
         if title == "低吸布局":

@@ -172,10 +172,14 @@ def _extract_section(body: str, names: tuple[str, ...]) -> str:
 
 
 def _extract_scenario(body: str) -> str:
-    """今日推演 is a ### sub-block inside 03 after the merge; capture it explicitly."""
+    """今日推演 lives inside 01 今日定调 now (### form or inline **今日推演** label)."""
     m = re.search(r"(?ms)^###\s*今日推演[^\n]*\n(.*?)(?=^##\s|\Z)", body)
     if m:
         return " ".join(l.strip().lstrip("-* ").strip() for l in m.group(1).splitlines() if l.strip())[:600]
+    m = re.search(r"(?ms)^\s*\*{0,2}今日推演\*{0,2}\s*[:：]?\s*(.*?)(?=^\s*\*{0,2}全局风险|^##\s|\Z)", body)
+    if m:
+        txt = " ".join(l.strip().lstrip("-* ").strip() for l in m.group(1).splitlines() if l.strip())
+        return txt[:600]
     return _extract_section(body, ("今日推演", "推演"))
 
 
