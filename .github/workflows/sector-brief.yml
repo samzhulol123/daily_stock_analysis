@@ -7,15 +7,19 @@ on:
   # 的锚点触发 + 一个准点触发；slot_runner.py 会等到准点再发，并用 sent_slots.json 去重，
   # 同一天同一时段只发一封，不会额外多发。
   schedule:
-    # 08:45 盘前（UTC 00:45）：锚点 00:35 + 准点 00:45
+    # 所有 cron 都是 UTC，按北京时间 = UTC+8 回推：
+    # 08:45 盘前（UTC 00:45）：提前锚点 00:35 + 准点 00:45 + 补发锚点 00:55
     - cron: '35 0 * * 1-5'
     - cron: '45 0 * * 1-5'
-    # 12:45 午盘（UTC 04:45）：锚点 04:35 + 准点 04:45
+    - cron: '55 0 * * 1-5'
+    # 12:45 午盘（UTC 04:45）：提前锚点 04:35 + 准点 04:45 + 补发锚点 04:55
     - cron: '35 4 * * 1-5'
     - cron: '45 4 * * 1-5'
-    # 22:00 晚间（UTC 14:00）：锚点 13:50 + 准点 14:00
+    - cron: '55 4 * * 1-5'
+    # 22:00 晚间（UTC 14:00）：提前锚点 13:50 + 准点 14:00 + 补发锚点 14:10
     - cron: '50 13 * * 1-5'
     - cron: '0 14 * * 1-5'
+    - cron: '10 14 * * 1-5'
   workflow_dispatch:
     inputs:
       mode:
@@ -52,6 +56,8 @@ jobs:
     # 提前锚点会等到准点（最多等 10 分钟）再生成，留足等待 + 生成的余量
     timeout-minutes: 25
     env:
+      # 显式固定为北京时间，避免 runner 默认 UTC 影响任何日志或库的本地时间
+      TZ: Asia/Shanghai
       PYTHONIOENCODING: utf-8
       LLM_PROVIDER: ${{ vars.LLM_PROVIDER || 'qwen' }}
       LLM_MODEL: ${{ vars.LLM_MODEL || vars.LLM_DASHSCOPE_MODELS || secrets.LLM_DASHSCOPE_MODELS }}
@@ -99,7 +105,7 @@ jobs:
         working-directory: sector_brief
         env:
           # schedule 触发时由 cron 反推时段；手动触发时用 inputs.session（auto 交给 main.py）
-          SCHEDULE_SESSION: ${{ (github.event.schedule == '35 0 * * 1-5' || github.event.schedule == '45 0 * * 1-5') && 'premarket' || (github.event.schedule == '35 4 * * 1-5' || github.event.schedule == '45 4 * * 1-5') && 'midday' || (github.event.schedule == '50 13 * * 1-5' || github.event.schedule == '0 14 * * 1-5') && 'evening' || '' }}
+          SCHEDULE_SESSION: ${{ (github.event.schedule == '35 0 * * 1-5' || github.event.schedule == '45 0 * * 1-5' || github.event.schedule == '55 0 * * 1-5') && 'premarket' || (github.event.schedule == '35 4 * * 1-5' || github.event.schedule == '45 4 * * 1-5' || github.event.schedule == '55 4 * * 1-5') && 'midday' || (github.event.schedule == '50 13 * * 1-5' || github.event.schedule == '0 14 * * 1-5' || github.event.schedule == '10 14 * * 1-5') && 'evening' || '' }}
           BRIEF_SESSION: ${{ github.event.inputs.session || 'auto' }}
           BRIEF_NO_EMAIL: ${{ github.event.inputs.no_email || 'false' }}
           BRIEF_MODE: ${{ github.event.inputs.mode || 'llm' }}
