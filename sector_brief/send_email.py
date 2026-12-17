@@ -294,17 +294,20 @@ def _callout_section(lines: list[str]) -> str:
             concl = re.sub(r"^(?:一句话结论|结论)\s*[:：]?\s*", "", txt).strip()
         elif txt.startswith(("盘面与情绪", "盘面数据", "情绪与量能")):
             cur = "board"
-            rest = re.sub(r"^(?:盘面与情绪|盘面数据|情绪与量能)\s*[:：]?\s*", "", txt).strip()
+            rest = re.sub(r"^(?:盘面与情绪|盘面数据|情绪与量能)\s*[（(][^）)]*[）)]\s*[:：]?\s*", "", txt)
+            rest = re.sub(r"^(?:盘面与情绪|盘面数据|情绪与量能)\s*[:：]?\s*", "", rest).strip()
             if rest:
                 blocks["board"].append(rest)
         elif txt.startswith("今日推演"):
             cur = "trends"
-            rest = re.sub(r"^今日推演\s*[:：]?\s*", "", txt).strip()
+            rest = re.sub(r"^今日推演\s*[（(][^）)]*[）)]\s*[:：]?\s*", "", txt)
+            rest = re.sub(r"^今日推演\s*[:：]?\s*", "", rest).strip()
             if rest:
                 blocks["trends"].append(rest)
         elif txt.startswith("全局风险"):
             cur = "global"
-            rest = re.sub(r"^全局风险\s*[:：]?\s*", "", txt).strip()
+            rest = re.sub(r"^全局风险\s*[（(][^）)]*[）)]\s*[:：]?\s*", "", txt)
+            rest = re.sub(r"^全局风险\s*[:：]?\s*", "", rest).strip()
             if rest:
                 blocks["global"].append(rest)
         elif cur:

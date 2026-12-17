@@ -194,6 +194,11 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 _SEC_SPLIT = re.compile(r"(?m)^(?=##\s*\d{1,2}(?!\d))")
 
 
+def normalize_titles(markdown: str) -> str:
+    """01 must be titled 今日推演 (定调 and 推演 are the same section now)."""
+    return re.sub(r"(?m)^##\s*01\s*今日定调[^\n]*$", "## 01 今日推演", markdown)
+
+
 def reorder_sections(markdown: str) -> str:
     """Ensure sections are ordered 01..10 and 01 今日定调 is displayed first.
 
@@ -219,7 +224,7 @@ def reorder_sections(markdown: str) -> str:
         return markdown
     ordered = "\n\n".join(by_num[k] for k in sorted(by_num))
     out = (header + "\n\n" if header else "") + (preamble + "\n\n" if preamble else "") + ordered + "\n"
-    return out
+    return normalize_titles(out)
 
 
 def build_system_prompt(ctx: dict) -> str:
