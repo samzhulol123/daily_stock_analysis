@@ -183,7 +183,7 @@ def load_prev_brief(title_date: str, session: str = "premarket") -> dict:
     key = f"{prev['date']}#{prev.get('session', 'premarket')}"
     cur = f"{title_date}#{session}"
     # Order: date first, then session order prem < midday < post
-    order = {"premarket": 0, "midday": 1, "postmarket": 2}
+    order = {"premarket": 0, "midday": 1, "postmarket": 2, "evening": 3}
     p_date, _, p_sess = key.partition("#")
     c_date, _, c_sess = cur.partition("#")
     if (p_date, order.get(p_sess, 0)) >= (c_date, order.get(c_sess, 0)):
@@ -471,18 +471,21 @@ def build(options: dict | None = None) -> dict:
     # Override via options["session"] so a cron slot can force the intended slot (cron can run late).
     forced = (options.get("session") or "").strip().lower() or None
     minute = brief_time.hour * 60 + brief_time.minute
-    if forced in ("premarket", "midday", "postmarket"):
+    if forced in ("premarket", "midday", "postmarket", "evening"):
         session = forced
     elif minute < 9 * 60 + 30:
         session = "premarket"
     elif 11 * 60 + 30 <= minute < 13 * 60:
         session = "midday"
+    elif minute >= 20 * 60:
+        session = "evening"
     elif minute >= 15 * 60:
         session = "postmarket"
     else:
         session = "intraday"
     title_date = brief_time.strftime("%Y-%m-%d")
-    title_suffix = {"premarket": "盘前", "midday": "午盘", "postmarket": "收盘", "intraday": "盘中"}.get(session, "盘前")
+    title_suffix = {"premarket": "盘前", "midday": "午盘", "postmarket": "收盘",
+                    "evening": "晚间", "intraday": "盘中"}.get(session, "盘前")
     # Midday turnover is only half a session; comparing it with a full prior day
     # would look like a huge volume drop, so flag it for the prompt.
     if amount_change and session == "midday":
@@ -558,7 +561,7 @@ def build(options: dict | None = None) -> dict:
     # and turnover and would corrupt next day's comparisons. Premarket may fill a gap
     # when yesterday's close run was missed, but never overwrite it.
     has_snapshot = any(h.get("date") == snapshot_date for h in history)
-    if session == "postmarket" or (session == "premarket" and not has_snapshot):
+    if session in ("postmarket", "evening") or (session == "premarket" and not has_snapshot):
         save_history(history, today)
 
     return {

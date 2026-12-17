@@ -19,8 +19,8 @@ def main() -> int:
     parser.add_argument("--mode", choices=["auto", "llm", "template"], default="auto")
     parser.add_argument("--dry-run", action="store_true", help="生成并打印，不发邮件")
     parser.add_argument("--subject-date", default="", help="覆盖标题日期，便于测试")
-    parser.add_argument("--session", default="", choices=["", "premarket", "midday", "postmarket"],
-                        help="强制时段（cron 可能延迟，由 workflow 传入）")
+    parser.add_argument("--session", default="", choices=["", "auto", "premarket", "midday", "postmarket", "evening"],
+                        help="时段：premarket/midday/postmarket/evening 强制指定；auto 或留空按当前北京时间判断")
     parser.add_argument("--require-trading-day", action="store_true",
                         help="非交易日直接退出（cron 不补跑）")
     args = parser.parse_args()
@@ -31,7 +31,7 @@ def main() -> int:
 
     result = build.build({"no_llm": args.no_llm, "no_news": args.no_news,
                           "no_global": args.no_global, "mode": args.mode,
-                          "session": args.session})
+                          "session": "" if args.session == "auto" else args.session})
     print(result["report"])
     print(f"\n[stats] {json.dumps(result['stats'], ensure_ascii=False)} llm={result['llm_used']}")
     if result["errors"]:

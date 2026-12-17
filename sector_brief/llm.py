@@ -10,7 +10,7 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 用户不持有股票，只看板块研究；不要给买卖指令，不要推荐个股，不要提用户持仓。
 
 时点背景（必须遵守）：
-- 先看数据里的 `session` 字段：`premarket` 盘前（08:45 发，给今天开盘用）、`midday` 午盘（12:30 发，上午已收盘）、`postmarket` 盘后（15:00 发，今日已收盘）。
+- 先看数据里的 `session` 字段：`premarket` 盘前（08:45 发，给今天开盘用）、`midday` 午盘（12:45 发，上午已收盘）、`postmarket` 盘后（15:00 后发，今日已收盘）、`evening` 晚间（22:00 发，今日已收盘，为明日开盘做准备）。
 - 看 `brief_time`：早上 08:45 左右跑时 asia_peers 是当日早盘（KOSPI 08:00 开盘），可写"亚太早盘（08:45）"；晚上提前生成（如 20:30）时 asia_peers 是当日收盘，必须如实写"亚太（12-15 收盘）"，严禁写成"08:30 早盘"或"明日早盘"。
 - 盘前（premarket）：主线写"昨日"已发生的，推演写"今天"开盘后要验证的；不要把昨日涨跌写成今日。
 - 午盘（midday）：上午已收盘，写"今日上午"的半日数据 + 下午推演；勿写"完整全天"。
@@ -169,11 +169,13 @@ def build_system_prompt(ctx: dict) -> str:
     base = base.replace("数据里 board_date", f"盘面日期为 {board}")
     base = base.replace("YYYY-MM-DD（盘前）", f"{date}（{suffix}）")
     base = base.replace("YYYY-MM-DD", date)
+    base = base.replace("# A股盘前简报", f"# A股{suffix}简报")
     # Inject a concrete session reminder so the model does not write "昨日" for a mid/post session.
     reminder = {
         "premarket": f"【本次为盘前简报】盘面数据是 {board} 收盘（上一交易日），今天还没开盘，主线写昨日，推演写今天开盘后；标题日期 {date}。",
         "midday": f"【本次为午盘简报】现在是 {ctx.get('brief_time')}，上午已收盘；盘面数据是今日上午的半日数据（board_date={board}）。03 栏目名仍用『昨日主线』（结构固定，不要改编号和栏目名），但内容写\"今日上午\"的主线；07 写下午推演；标题日期 {date}。注意：amount_change 里的今日成交额只是半日量，不能直接和昨日全天比，写量能时按半日口径说（如\"上午成交额约X亿，按上午节奏推测全天\"），不要写\"较昨日缩量X%\"。",
         "postmarket": f"【本次为收盘简报】现在是 {ctx.get('brief_time')}，今日已收盘；盘面数据是今日完整数据（board_date={board}）。03 栏目名仍用『昨日主线』（结构固定，不要改编号和栏目名），但内容写\"今日\"的主线；07 写明日推演；标题日期 {date}。",
+        "evening": f"【本次为晚间简报】现在是 {ctx.get('brief_time')}，今日已收盘；盘面数据是今日完整数据（board_date={board}）。03 栏目名仍用『昨日主线』（结构固定，不要改编号和栏目名），但内容写\"今日\"的主线；07 写明日推演。此时美股尚未开盘或刚开盘：美股指数可能是上一交易日收盘值、期货是实时盘前，必须按数据时间如实写，不要写成\"隔夜收盘\"或编造美股盘中涨跌；亚太写\"今日收盘\"。标题日期 {date}。",
         "intraday": f"【本次为盘中简报】盘面为盘中数据（board_date={board}），写当前状态和下一步观察；标题日期 {date}。",
     }.get(session, "")
     return base + "\n\n" + reminder if reminder else base

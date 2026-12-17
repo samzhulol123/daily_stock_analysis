@@ -1,12 +1,12 @@
-# A股板块简报（每交易日三份：08:45 盘前 / 12:30 午盘 / 15:05 收盘）
+# A股板块简报（每交易日三份：08:45 盘前 / 12:45 午盘 / 22:00 晚间）
 
 只看板块，不涉及持仓。每个交易日发 **三份** HTML 研报（北京时间，周一至周五）：
 
 | 时点 | cron (UTC) | 说明 |
 | --- | --- | --- |
-| 08:45 盘前 | `45 0 * * 1-5` | 09:15 集合竞价前半小时，写昨日主线+今日推演，含亚太早盘 |
-| 12:30 午盘 | `30 4 * * 1-5` | 上午收盘后，写上午主线+下午推演 |
-| 15:05 收盘 | `5 7 * * 1-5` | 收盘后 5 分钟，写今日完整数据+明日推演 |
+| 08:45 盘前 | `35 0 * * 1-5` + `45 0 * * 1-5` | 09:15 集合竞价前半小时，写昨日主线+今日推演，含亚太早盘 |
+| 12:45 午盘 | `35 4 * * 1-5` + `45 4 * * 1-5` | 上午收盘后，写上午主线+下午推演 |
+| 22:00 晚间 | `50 13 * * 1-5` + `0 14 * * 1-5` | 今日已收盘，写今日完整复盘+明日预演（供次日开盘前看） |
 
 用你的 QQ 邮箱发给自己（`1589515335@qq.com`，发件=收件同号，SMTP 自动识别 `smtp.qq.com:465`）。
 
@@ -83,7 +83,7 @@ python main.py                    :: 生成并发送
 2. Settings → Secrets and variables → Actions：
    - Secrets：`DASHSCOPE_API_KEY` 或 `DEEPSEEK_API_KEY`、`EMAIL_SENDER`、`EMAIL_PASSWORD`、`EMAIL_RECEIVERS`
    - Variables：`LLM_PROVIDER`（qwen/deepseek）、`LLM_MODEL`、`LLM_BASE_URL`
-3. 启用 workflow（fork 默认关闭 schedule：Actions 页点 **Enable workflow**，或用 `PUT /actions/workflows/sector-brief.yml/enable`）；每交易日 08:45 / 12:30 / 15:05 自动跑，cron 对应 `premarket`/`midday`/`postmarket` 会通过 `--session` 显式传入，cron 延迟也不会把午盘标成盘前。
+3. 启用 workflow（fork 默认关闭 schedule：Actions 页点 **Enable workflow**，或用 `PUT /actions/workflows/sector-brief.yml/enable`）；每交易日 08:45 / 12:45 / 22:00 自动跑。每个时段有提前约 10 分钟的锚点触发 + 准点触发，`slot_runner.py` 等到北京时间准点才发，用 `data/sector_brief/sent_slots.json` 去重（同时段只发一封）；超过补发窗口（盘前 40 分钟 / 午盘 35 分钟 / 晚间 90 分钟）的迟到触发直接跳过，不会在奇怪时间发信。
 4. 交易日判断：workflow 先用 akshare 交易日历（兼容旧名 `tool_trade_date_hist_sina` 与新名 `calendar_trade_date_hist_sina`）过滤周末/节假日，非交易日直接跳过不发送；日历不可用才退化为「工作日默认开市」。
 5. 失败处理：SMTP 发送失败会尽力补发一封「异常提醒」邮件并让 job 失败；模型失败/数据缺失则邮件主题加 `[模板兜底]` 前缀并照常送达，日志里记录缺口。
 6. 手动触发：Actions → Run workflow 可选 `mode`（llm/template）、`session`（auto/premarket/midday/postmarket）和 `no_email`（只生成不发信，用于测试）。

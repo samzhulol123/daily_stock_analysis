@@ -1,14 +1,21 @@
-name: A股盘前简报
+name: A股板块简报
 
 on:
+  # 每天三封（北京时间，周一至周五）：08:45 盘前 / 12:45 午盘 / 22:00 晚间。
+  # GitHub cron 是 UTC，回推 8 小时。
+  # GitHub 共享 runner 的 schedule 会晚点甚至漏触发，所以每个时段安排一个提前约 10 分钟
+  # 的锚点触发 + 一个准点触发；slot_runner.py 会等到准点再发，并用 sent_slots.json 去重，
+  # 同一天同一时段只发一封，不会额外多发。
   schedule:
-    # 每天三份（北京时间，周一至周五）；GitHub cron 是 UTC，回推 8 小时
-    # 08:45 盘前：A股 09:15 集合竞价前 30 分钟，能拿到韩股(08:00开盘)/日经/台股早盘
+    # 08:45 盘前（UTC 00:45）：锚点 00:35 + 准点 00:45
+    - cron: '35 0 * * 1-5'
     - cron: '45 0 * * 1-5'
-    # 12:30 午盘：上午已收盘，下午开盘前(13:00)半小时
-    - cron: '30 4 * * 1-5'
-    # 15:05 收盘：15:00 收盘后 5 分钟，抓收盘数据
-    - cron: '5 7 * * 1-5'
+    # 12:45 午盘（UTC 04:45）：锚点 04:35 + 准点 04:45
+    - cron: '35 4 * * 1-5'
+    - cron: '45 4 * * 1-5'
+    # 22:00 晚间（UTC 14:00）：锚点 13:50 + 准点 14:00
+    - cron: '50 13 * * 1-5'
+    - cron: '0 14 * * 1-5'
   workflow_dispatch:
     inputs:
       mode:
@@ -20,7 +27,7 @@ on:
           - llm
           - template
       session:
-        description: '强制时段（auto=按当前时间自动判断）'
+        description: '时段（auto=按当前北京时间自动判断）'
         required: false
         default: 'auto'
         type: choice
@@ -28,7 +35,7 @@ on:
           - auto
           - premarket
           - midday
-          - postmarket
+          - evening
       no_email:
         description: '只生成不发邮件'
         required: false
@@ -42,13 +49,14 @@ concurrency:
 jobs:
   brief:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 提前锚点会等到准点（最多等 10 分钟）再生成，留足等待 + 生成的余量
+    timeout-minutes: 25
     env:
       PYTHONIOENCODING: utf-8
       LLM_PROVIDER: ${{ vars.LLM_PROVIDER || 'qwen' }}
       LLM_MODEL: ${{ vars.LLM_MODEL || vars.LLM_DASHSCOPE_MODELS || secrets.LLM_DASHSCOPE_MODELS }}
       LLM_BASE_URL: ${{ vars.LLM_BASE_URL || vars.LLM_DASHSCOPE_BASE_URL || secrets.LLM_DASHSCOPE_BASE_URL }}
-      # Reuse the secrets already configured for the DSA workflow; fall back to plain names.
+      # 复用原 DSA workflow 已配好的 secrets；同时兼容直接命名
       DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY || secrets.LLM_DASHSCOPE_API_KEY }}
       LLM_CHANNELS: ${{ vars.LLM_CHANNELS || secrets.LLM_CHANNELS }}
       LLM_DASHSCOPE_API_KEY: ${{ secrets.LLM_DASHSCOPE_API_KEY }}
@@ -57,7 +65,7 @@ jobs:
       DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
       EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
-      # 收件邮箱默认发到你的 QQ（自己发给自己）；想改成别的邮箱，在仓库 Variables 里加 BRIEF_EMAIL_RECEIVERS
+      # 收件邮箱默认发到 QQ（自己发给自己）；想换地址在仓库 Variables 加 BRIEF_EMAIL_RECEIVERS
       EMAIL_RECEIVERS: ${{ vars.BRIEF_EMAIL_RECEIVERS || '1589515335@qq.com' }}
       POLICY_MAX_AGE_DAYS: '21'
       NEWS_HOURS: '24'
@@ -74,12 +82,12 @@ jobs:
           path: ~/.cache/pip
           key: sector-brief-pip-v1
 
-      - name: 安装依赖（仅 akshare 用于美债/费半）
+      - name: 安装依赖（akshare 用于美债/费半/交易日历）
         run: |
           python -m pip install --upgrade pip -q
           pip install -q akshare pandas
 
-      - name: 恢复历史快照（跨天对比/上期跟踪用）
+      - name: 恢复历史快照（跨天对比/上期跟踪/已发时段）
         uses: actions/cache@v4
         with:
           path: data/sector_brief
@@ -87,47 +95,27 @@ jobs:
           restore-keys: |
             sector-brief-data-
 
-      - name: 交易日判断（非交易日跳过）
-        id: cal
-        run: |
-          python - <<'PY'
-          import datetime, os
-          cst = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
-          ok = cst.weekday() < 5
-          if ok:
-              try:
-                  import akshare as ak
-                  fn = (getattr(ak, "calendar_trade_date_hist_sina", None)
-                        or getattr(ak, "tool_trade_date_hist_sina", None))
-                  if fn is None:
-                      raise AttributeError("akshare calendar helper missing")
-                  df = fn()
-                  col = "trade_date" if "trade_date" in df.columns else df.columns[0]
-                  dates = {str(d)[:10] for d in df[col].astype(str).tolist()}
-                  ok = cst.strftime("%Y-%m-%d") in dates
-              except Exception as exc:
-                  print("calendar unavailable, assume trading day:", exc)
-          print(f"is_trading={'1' if ok else '0'}")
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-              fh.write(f"is_trading={'1' if ok else '0'}\n")
-          PY
-
       - name: 生成并发送
-        if: steps.cal.outputs.is_trading == '1'
         working-directory: sector_brief
         env:
-          BRIEF_SESSION: ${{ (github.event.inputs.session != 'auto' && github.event.inputs.session) || (github.event.schedule == '45 0 * * 1-5' && 'premarket') || (github.event.schedule == '30 4 * * 1-5' && 'midday') || (github.event.schedule == '5 7 * * 1-5' && 'postmarket') || '' }}
+          # schedule 触发时由 cron 反推时段；手动触发时用 inputs.session（auto 交给 main.py）
+          SCHEDULE_SESSION: ${{ (github.event.schedule == '35 0 * * 1-5' || github.event.schedule == '45 0 * * 1-5') && 'premarket' || (github.event.schedule == '35 4 * * 1-5' || github.event.schedule == '45 4 * * 1-5') && 'midday' || (github.event.schedule == '50 13 * * 1-5' || github.event.schedule == '0 14 * * 1-5') && 'evening' || '' }}
+          BRIEF_SESSION: ${{ github.event.inputs.session || 'auto' }}
           BRIEF_NO_EMAIL: ${{ github.event.inputs.no_email || 'false' }}
           BRIEF_MODE: ${{ github.event.inputs.mode || 'llm' }}
         run: |
-          ARGS="--mode ${BRIEF_MODE:-llm}"
-          if [ -n "$BRIEF_SESSION" ]; then ARGS="$ARGS --session $BRIEF_SESSION"; fi
-          if [ "$BRIEF_NO_EMAIL" = "true" ]; then ARGS="$ARGS --no-email"; fi
-          python main.py $ARGS
-
-      - name: 非交易日提示
-        if: steps.cal.outputs.is_trading != '1'
-        run: echo "非交易日（周末/节假日），跳过本次板块简报发送。"
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            echo "schedule slot: ${SCHEDULE_SESSION}"
+            python slot_runner.py "$SCHEDULE_SESSION"
+          else
+            ARGS="--mode ${BRIEF_MODE:-llm}"
+            if [ -n "$BRIEF_SESSION" ] && [ "$BRIEF_SESSION" != "auto" ]; then
+              ARGS="$ARGS --session $BRIEF_SESSION"
+            fi
+            if [ "$BRIEF_NO_EMAIL" = "true" ]; then ARGS="$ARGS --no-email"; fi
+            echo "run: python main.py $ARGS"
+            python main.py $ARGS
+          fi
 
       - name: 上传报告
         if: always()
