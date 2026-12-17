@@ -240,46 +240,75 @@ INDEX_FLOW_CODES = [
 ]
 
 
+def _market_flow_from_industries() -> dict | None:
+    """Fallback market money-flow proxy: sum of Tencent industry main inflows (124 industries).
+
+    The Tencent rank API works from CI runners; summing all industries' main/main5/main20
+    closely tracks the market-wide main net inflow (verified within a few 亿 vs Eastmoney).
+    """
+    try:
+        rows = fetch_industries()
+    except Exception:  # noqa: BLE001
+        return None
+    if not rows:
+        return None
+    main = sum(r.get("main") or 0 for r in rows)
+    main5 = sum(r.get("main5") or 0 for r in rows)
+    main20 = sum(r.get("main20") or 0 for r in rows)
+    top_in = sorted(rows, key=lambda r: -(r.get("main") or 0))[:5]
+    top_out = sorted(rows, key=lambda r: (r.get("main") or 0))[:5]
+    return {
+        "source": "industry_sum",
+        "main_yi": round(main, 1),
+        "main5_yi": round(main5, 1),
+        "main20_yi": round(main20, 1),
+        "top_in": [{"name": r["name"], "main_yi": r.get("main")} for r in top_in],
+        "top_out": [{"name": r["name"], "main_yi": r.get("main")} for r in top_out],
+    }
+
+
 def fetch_index_moneyflow() -> list[dict]:
     """Main-force money flow for the three major A-share indices (Eastmoney fflow kline).
 
-    Returns per-index today main net inflow (亿), super-large / large / medium / small
-    net inflow, plus 3-day sum of main net inflow. Empty list on failure.
+    Falls back to a market-wide industry-sum proxy (see fetch_global_markets) when Eastmoney
+    is blocked from the runner. Returns per-index main/super/large and 3-day main sum (亿).
     """
     out = []
     for name, secid in INDEX_FLOW_CODES:
-        try:
-            u = ("https://push2.eastmoney.com/api/qt/stock/fflow/kline/get?"
-                 f"lmt=5&klt=101&secid={secid}&fields1=f1,f2,f3,f7&"
-                 "fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63,f64,f65")
-            data = get_json(u, {"Referer": "https://quote.eastmoney.com/"}, timeout=20)
-            klines = ((data.get("data") or {}).get("klines")) or []
-            rows = []
-            for k in klines:
-                parts = str(k).split(",")
-                if len(parts) >= 6:
-                    try:
-                        rows.append({"date": parts[0], "main": float(parts[1]),
-                                     "small": float(parts[6]) if len(parts) > 6 else 0.0,
-                                     "medium": float(parts[4]) if len(parts) > 4 else 0.0,
-                                     "large": float(parts[3]) if len(parts) > 3 else 0.0,
-                                     "super": float(parts[2]) if len(parts) > 2 else 0.0})
-                    except ValueError:
-                        continue
-            if not rows:
+        for host in ("push2.eastmoney.com", "push2delay.eastmoney.com"):
+            try:
+                u = (f"https://{host}/api/qt/stock/fflow/kline/get?"
+                     f"lmt=5&klt=101&secid={secid}&fields1=f1,f2,f3,f7&"
+                     "fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63,f64,f65")
+                data = get_json(u, {"Referer": "https://quote.eastmoney.com/"}, timeout=15)
+                klines = ((data.get("data") or {}).get("klines")) or []
+                rows = []
+                for k in klines:
+                    parts = str(k).split(",")
+                    if len(parts) >= 6:
+                        try:
+                            rows.append({"date": parts[0], "main": float(parts[1]),
+                                         "small": float(parts[6]) if len(parts) > 6 else 0.0,
+                                         "medium": float(parts[4]) if len(parts) > 4 else 0.0,
+                                         "large": float(parts[3]) if len(parts) > 3 else 0.0,
+                                         "super": float(parts[2]) if len(parts) > 2 else 0.0})
+                        except ValueError:
+                            continue
+                if not rows:
+                    continue
+                last = rows[-1]
+                out.append({
+                    "name": name,
+                    "date": last["date"],
+                    "main_yi": round(last["main"] / 1e8, 1),
+                    "super_yi": round(last["super"] / 1e8, 1),
+                    "large_yi": round(last["large"] / 1e8, 1),
+                    "main3_yi": round(sum(r["main"] for r in rows[-3:]) / 1e8, 1),
+                })
+                break
+            except Exception as exc:  # noqa: BLE001 - try next host
+                print(f"[index-flow] {name}@{host} failed: {exc}", flush=True)
                 continue
-            last = rows[-1]
-            out.append({
-                "name": name,
-                "date": last["date"],
-                "main_yi": round(last["main"] / 1e8, 1),
-                "super_yi": round(last["super"] / 1e8, 1),
-                "large_yi": round(last["large"] / 1e8, 1),
-                "main3_yi": round(sum(r["main"] for r in rows[-3:]) / 1e8, 1),
-            })
-        except Exception as exc:  # noqa: BLE001 - per-index best effort
-            print(f"[index-flow] {name} failed: {exc}", flush=True)
-            continue
     return out
 
 
@@ -309,15 +338,42 @@ def fetch_etf_shares(state_path) -> dict:
     prev_rows = {r["name"]: r for r in (prev.get("rows") or [])} if isinstance(prev, dict) else {}
     total_change = 0.0
     has_change = False
+    # SSE official ETF share table (works from CI): code -> 基金份额
+    sse_shares: dict[str, float] = {}
+    try:
+        import akshare as _ak
+        from datetime import datetime as _dt
+        df = _ak.fund_etf_scale_sse(date=_dt.now(CST).strftime("%Y%m%d"))
+        if df is not None and len(df):
+            code_col = "基金代码" if "基金代码" in df.columns else df.columns[1]
+            share_col = "基金份额" if "基金份额" in df.columns else df.columns[-1]
+            for _, r in df.iterrows():
+                try:
+                    sse_shares[str(r[code_col]).zfill(6)] = float(r[share_col])
+                except (TypeError, ValueError):
+                    continue
+    except Exception as exc:  # noqa: BLE001
+        print(f"[etf] sse scale failed: {exc}", flush=True)
+
     for name, secid in ETF_SHARE_CODES:
+        code = secid.split(".")[-1]
+        shares = 0.0
+        price = 0.0
+        # 1) Eastmoney live quote (f85 = total shares)
         try:
             u = f"https://push2.eastmoney.com/api/qt/stock/get?secid={secid}&fields=f57,f58,f43,f60,f85,f116"
-            data = get_json(u, {"Referer": "https://quote.eastmoney.com/"}, timeout=20).get("data") or {}
+            data = get_json(u, {"Referer": "https://quote.eastmoney.com/"}, timeout=15).get("data") or {}
             shares = float(data.get("f85") or 0)
             price = float(data.get("f43") or 0) / 1000.0
-            if not shares:
-                continue
-            row = {"name": name, "code": str(data.get("f57") or ""), "price": round(price, 3),
+        except Exception as exc:  # noqa: BLE001
+            print(f"[etf] {name} em failed: {exc}", flush=True)
+        # 2) SSE official scale fallback
+        if not shares and code in sse_shares:
+            shares = sse_shares[code]
+        if not shares:
+            continue
+        try:
+            row = {"name": name, "code": code, "price": round(price, 3),
                    "shares_yi": round(shares / 1e8, 1)}
             p = prev_rows.get(name)
             if p and p.get("shares_yi"):
@@ -328,7 +384,7 @@ def fetch_etf_shares(state_path) -> dict:
                 has_change = True
             out["rows"].append(row)
         except Exception as exc:  # noqa: BLE001
-            print(f"[etf] {name} failed: {exc}", flush=True)
+            print(f"[etf] {name} row failed: {exc}", flush=True)
             continue
     if has_change:
         out["total_change_yi"] = round(total_change, 1)
@@ -778,6 +834,40 @@ def fetch_economic_calendar(days_ahead: int = 2) -> dict:
     return out
 
 
+def fetch_margin_balance() -> dict:
+    """SSE margin financing balance (daily, T-1) with day-over-day change — leverage sentiment."""
+    out = {"rows": []}
+    try:
+        import akshare as ak
+        now = datetime.now(CST)
+        start = (now - timedelta(days=12)).strftime("%Y%m%d")
+        end = now.strftime("%Y%m%d")
+        df = ak.stock_margin_sse(start_date=start, end_date=end)
+        if df is None or len(df) == 0:
+            return out
+        col_date = [c for c in df.columns if "日期" in str(c)][0]
+        col_bal = [c for c in df.columns if "融资余额" in str(c)][0]
+        col_buy = [c for c in df.columns if "融资买入额" in str(c)][0]
+        rows = []
+        for _, r in df.iterrows():
+            try:
+                rows.append({"date": str(r[col_date]), "balance_yi": round(float(r[col_bal]) / 1e8, 1),
+                             "buy_yi": round(float(r[col_buy]) / 1e8, 1)})
+            except (TypeError, ValueError):
+                continue
+        rows.sort(key=lambda x: x["date"])
+        if len(rows) >= 2:
+            last, prev = rows[-1], rows[-2]
+            out["date"] = last["date"]
+            out["balance_yi"] = last["balance_yi"]
+            out["change_yi"] = round(last["balance_yi"] - prev["balance_yi"], 1)
+            out["buy_yi"] = last["buy_yi"]
+            out["rows"] = rows[-5:]
+    except Exception as exc:  # noqa: BLE001
+        print(f"[margin] failed: {exc}", flush=True)
+    return out
+
+
 def fetch_global_markets() -> dict:
     """Overnight cross-asset snapshot: oil, metals, US futures/indices, HSI, and bond yields."""
     result: dict = {"futures": [], "indices": [], "bonds": {}, "fx": {}, "errors": [], "unavailable": GLOBAL_UNAVAILABLE}
@@ -801,8 +891,18 @@ def fetch_global_markets() -> dict:
         idx_flow = fetch_index_moneyflow()
         if idx_flow:
             result["index_flow"] = idx_flow
+        else:
+            proxy = _market_flow_from_industries()
+            if proxy:
+                result["market_flow"] = proxy
     except Exception as exc:  # noqa: BLE001
         result["errors"].append(f"index flow: {exc}")
+    try:
+        margin = fetch_margin_balance()
+        if margin.get("rows"):
+            result["margin"] = margin
+    except Exception as exc:  # noqa: BLE001
+        result["errors"].append(f"margin: {exc}")
     try:
         from pathlib import Path as _P
         root = _P(__file__).resolve().parent
