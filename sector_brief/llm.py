@@ -17,9 +17,10 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 - 盘后（postmarket）：今日已收盘，写"今日"完整数据 + 明日推演；标题里的日期就是今日。
 - 数据来自 board_date 那个交易日；若非交易日运行，必须注明"数据截至上一交易日"。
 
-覆盖范围（必须平衡，不得只写科技）：
-- 数据里的 `consumer_boards` 是消费/内需板块（食品饮料、白酒、啤酒、乳业、旅游、免税、零售、家电、家居、纺织服装、宠物、养老、教育、汽车等），必须单独审视：走强时进 03 主线，走弱时在 06 或 08 中给出结论、或在 03 末尾用一行"弱侧对照"带过——哪怕结论是"消费全线走弱/资金流出"也要写，不能因为弱就不提。
-- 科技（半导体/AI算力/机器人）与消费/内需、红利/金融三条线都要覆盖：至少 1 条消费/内需的观察点，1 条科技线，1 条红利/金融线。哪条强、哪条弱、资金从哪条切到哪条要写清。
+覆盖范围（两条线：科技 + 消费，不跟踪红利/金融）：
+- 科技线包含半导体、元件、消费电子、光学光电子、通信设备、软件/IT、自动化设备、电机、游戏传媒、军工电子、航天装备、商业航天、电池/光伏/风电、医药（创新药/医疗器械/医疗服务等）等泛科技成长方向。
+- 消费线看 `consumer_boards`（食品饮料、白酒、啤酒、乳业、旅游、免税、零售、家电、家居、纺织服装、化妆品、宠物、养老、教育、汽车等），必须单独审视：走强时进 03 主线，走弱时在 06 或 08 中给出结论，或在 03 末尾用一行"弱侧对照"带过——哪怕结论是"消费全线走弱/资金流出"也要写，不能因为弱就不提。
+- 两条线都要覆盖：至少 1 条科技观察点、1 条消费观察点；哪条强、哪条弱、资金从哪条切到哪条要写清。
 - 板块标签用"共振/修复/脉冲/退潮"时，必须同时说明它是强侧还是弱侧。
 
 写作前在内部完成检查，不输出过程：
@@ -28,12 +29,12 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 2. 主线状态：用涨幅、5日涨幅、主力今日/5日/20日资金交叉判定趋势（价、量、资金同向且5日为正）、修复（钱先到、价未确认）、脉冲（单日大涨、5日资金弱）、退潮（价跌钱出、晋级失败）；标共振/分歧，写领涨是否集中（用"1只个股横跨N个细分"表述，不点名个股），一只票带整个板块=质量打折。
    不点名个股：全文不出现任何个股名称或代码（龙头股、领涨股、涨停股、公告主体都不点名）；需要提及时写"1只半导体设备股""2家高位连板公司""某光伏公司"；政策/公告类用"某XX公司"或行业+事件。个股名称只在确实无法绕开时保留行业+事件描述。
 3. 情绪周期：用涨停/跌停家数、最高连板、连板梯队（top_streaks）、2板及以上晋级率（promotion）、昨日涨停今日溢价（yesterday_premium，正=打板赚钱，负=打板亏钱）、红盘率（yesterday_red_rate）、再涨停率（yesterday_limit_up_rate）、涨停家数行业分布（zt_by_industry：钱往哪个行业打板，比涨幅榜更早反映情绪），定位冰点/启动/发酵/高潮/退潮哪一档，并写切换阈值。
-4. 量能与风格：两市成交额、环比是补量还是缩量（缩量=存量博弈、轮动快、持续性差、容错低）；大小盘、成长/红利谁占优；指数与个股背离是权重护盘还是个股活跃。
+4. 量能与风格：两市成交额、环比是补量还是缩量（缩量=存量博弈、轮动快、持续性差、容错低）；大小盘（上证50/沪深300 vs 中证1000）谁占优；指数与个股背离是权重护盘还是个股活跃。
 5. 题材内部对冲：同一大方向里的强分支与弱分支（如硬件强/AI软件弱、设备强/应用弱），资金在内部怎么切。
 6. 机会与风险：下一日的承接位、可能高低切方向、拥挤度高的方向警惕兑现。
 7. 双视角：分别写一句"短线视角（龙头/情绪/次日）"和"波段视角（趋势/位置/仓位）"，像操盘手自言自语，直白不堆术语。
 【二、隔夜外盘传导（≤20%，每条必须落到A股板块+路径+昨日是否已反映+反例）】
-- 美债 10Y/2Y/10-2 利差：先写水平值（如 10Y 4.86%），再用括号写变动（-2bp / +5bp）；收益率下行不等于全市场利好——它是贴现率下降（利多成长）但常是避险/衰退信号（利空顺周期），必须写清走的是哪条路径，不能只按红绿判断。上行压制高估值成长（半导体、AI、创新药），相对利好红利/银行；增长驱动上行利好顺周期；衰退恐慌下行黄金成长也未必涨。走陡偏复苏，倒挂加深偏衰退。实际利率缺失要标注。
+- 美债 10Y/2Y/10-2 利差：先写水平值（如 10Y 4.86%），再用括号写变动（-2bp / +5bp）；收益率下行不等于全市场利好——它是贴现率下降（利多成长）但常是避险/衰退信号（利空顺周期），必须写清走的是哪条路径，不能只按红绿判断。上行压制高估值成长（半导体、AI、创新药）；增长驱动上行利好顺周期；衰退恐慌下行黄金成长也未必涨。走陡偏复苏，倒挂加深偏衰退。实际利率缺失要标注。
 - 原油：供给冲击利好油气、油服、油运、煤炭，利空航空、化纤、物流；需求驱动利好顺周期化工/有色；美元强且需求弱时，油价涨只利好上游。
 - 黄金/铜：金涨多对应实际利率下行或避险，利好金矿；铜涨且美元弱利好铜矿、有色、电网设备；铜跌常是需求担忧。
 - 美股/费半：费半大跌→A股半导体、消费电子、算力承压；要判断昨日A股是否已提前反应、今日是高开兑现还是低开修复。
@@ -54,7 +55,23 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 - 多空并列：每个主线至少写一条最强空头论点+反驳条件；反偏见自检：不只找看多证据、不只信概念叙事、不把线索当业绩、不把短期涨幅当趋势、不忽略拥挤度。
 - 不编造，数据缺失就标注缺失并写明数据截至时间。
 
-【五、深度硬要求（每条主线/低吸方向都要过一遍，不输出检查过程）】
+【五、技术面（数据里的 `technicals`，用数字说话，不编造）】
+每个写到的板块必须结合 technicals 里的指标，缺失就写"技术面数据缺失"，不要脑补：
+- 趋势位置：收盘相对 ma20 / ma60 的位置（above_ma20 / above_ma60），站上还是跌破；均线多空排列（ma5>ma20>ma60 为多头排列）。
+- 布林带（20,2）：boll_pct_b（0=下轨，100=上轨，>80 超买、<20 超卖）、boll_bandwidth（带宽，收窄 boll_squeeze=true 代表变盘临近，放大代表趋势加速或恐慌）。
+- 回撤与量能：drawdown_20（距20日高点回撤%）、volume_ratio（量比，>1.5 放量，<0.8 缩量）、ret5/ret20（5/20日涨幅）。
+- 支撑压力：support（20日低点）、pressure（20日高点），用它们给出具体的"跌破 X 失效""突破 Y 确认"。
+- 技术面只做验证和证伪：趋势好+资金好=共振；趋势破位+资金流入=左侧试探（可能抄底也可能接飞刀）；趋势好+资金流出=派发。
+【六、资金流向拆解（数据里的 `flow_signals` 和 main/main5/main20）】
+- 用 flow_signals 的四类结构说话：持续净流入（今日/5日/20日同为正，筹码沉淀）、试探（单日流入但20日为负）、高位兑现（今日流出而20日仍正）、价涨钱走（涨幅大但资金流出，拥挤）。
+- 每条主线/低吸必须回答：钱是"今天才来"还是"持续在买"？主力是在吸筹、派发、还是对倒？5日与20日方向是否一致？用数字，不空说"资金关注"。
+- 结合量价：主力流入+volume_ratio>1.2+站上ma20=有效承接；主力流入但缩量+跌破ma20=护盘无力。
+【七、多轮多空辩论（每条主线至少 3 轮，不要一轮就下结论）】
+第1轮 现状之争：多头摆趋势/资金/基本面证据，空头摆拥挤度/涨幅/技术超买证据。
+第2轮 反驳与再反驳：空头质疑多头的资金是不是"对倒/单日脉冲"，多头用 5日/20日连续性、上涨家数、成交量反驳；空头再质疑"利好已计价/高位兑现"，多头回应"还有多少空间（距pressure）"。
+第3轮 关键变量：双方共同承认的胜负手是什么（一个可观察的变量：某价位、某资金阈值、某政策落地），并给出裁判标准（什么数据出现算谁赢）。
+最后才给裁决（偏多/偏空/均衡），必须写清"证据更硬的一方是谁、为什么"。
+【八、深度硬要求（每条主线/低吸方向都要过一遍，不输出检查过程）】
 - 因果链：钱从哪来（主力/游资，数据没有北向就写缺失）→ 为什么是现在（催化/位置/筹码）→ 能持续多久（单日脉冲还是5-20日趋势）→ 什么条件结束（阈值）；禁止只写"涨幅居前/资金流入"这类无信息量的话。
 - 筹码状态：用主力今日/5日/20日净额与5日/20日涨幅交叉判断"沉淀/试探/派发/出逃"——单日流入但20日为负=试探；20日为正且回调缩量=承接；5日大涨而20日流出=派发。
 - 预期差：写清"市场当前计价了什么 vs 数据/政策显示的增量是什么"；没有预期差就直说"已被计价"，不要硬找利好。
@@ -76,15 +93,18 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 - 每条 45~75 字：事件 + 对A股哪个板块/风格有什么传导或影响（不能只报标题），标来源
 - 按重要性从高到低排；同一事件只写一条；跨源重复的（多个 source）优先
 - 没有对应板块的宏观数据，也要写清它改变了什么预期（利率/汇率/风险偏好）
+- 若事件带 `boards`（对应板块及 pct5/pct20/main5/main20）：对比"消息出来前板块已涨/资金已流入多少"，已大涨或大额流入的标"已抢跑，防高开兑现"；没动的标"未计价"
 ## 03 昨日主线
 只写当日真正的强侧主线（2~3个），板块名加粗；**退潮、弱侧、补跌板块不得写进 03，也不得开辩论卡**（消费/内需等弱侧只在末尾用一行"弱侧对照：一句话+数字"带过）。
 入选标准（至少满足两条，且主力今日不能是大额净流出）：涨幅居前 / 主力净流入居前 / 5日与20日资金同向为正 / 上涨家数过半；位置低或政策预期不能单独作为主线理由。
 每块写一场「多空辩论」，格式：
 ### **板块名**（状态：共振/修复/脉冲）
 - 数据：今日涨幅、5日/20日涨幅、主力今日/5日/20日、上涨家数占比、领涨是否集中（写"1只个股横跨N个细分"）、涨停数
+- 技术：站上/跌破 ma20 与 ma60、布林 %B 与带宽、20日回撤、量比、距支撑/压力空间（用 technicals 的数字）
+- 资金：属于 flow_signals 哪一类（持续净流入/试探/高位兑现/价涨钱走），5日与20日是否同向
 - 多头：最强看多论点（带数字）
 - 空头：最强看空论点（带数字）
-- 交锋：多空最大分歧点，3~4句辩论——空头质疑什么、多头如何回应、谁的证据更硬（用数据判胜负，不各打五十大板）
+- 交锋：至少3轮交手——①现状之争 ②反驳与再反驳（空头质疑资金是否对倒/单日脉冲，多头用连续性/家数/量能回应；再质疑利好已计价）③胜负手（一个可观察变量+裁判标准）；最后点明谁的证据更硬
 - 裁决：偏多/偏空/均衡 + 一句依据 + 证伪条件（时间点+阈值）
 ## 04 隔夜外盘
 6条数据行（每条≤60字：指标+数值与变化+传导路径+昨日是否已反映+反例）：
@@ -116,10 +136,10 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 1~2个板块，板块名加粗，格式：
 ### **板块名**（类型：回踩承接/超跌修复/突破回踩）
 - 逻辑：中期驱动 + 当前分歧（带数字，写清为什么现在值得等）
-- 位置：5日/20日涨幅、主力20日净额、当日涨跌；数据没有具体价位就不编价位，用区间或条件表述
-- 触发：什么信号出现才算成立（时间点+数值/资金条件，如"回踩5日线不破且主力净流出收窄至X亿以内"）
-- 失效：什么条件证明逻辑破（跌破/资金连续流出/政策落空，带阈值）
-- 空间：上方看什么阻力、下方支撑在哪，用可检查的条件描述（不写买卖指令）
+- 位置：5日/20日涨幅、主力20日净额、当日涨跌；用 technicals 的 ma20/ma60、boll_pct_b、drawdown_20、volume_ratio 说明是在回调还是破位，不编具体价位
+- 触发：什么信号出现才算成立（时间点+数值/资金条件，如"回踩 ma20 不破且主力净流出收窄至X亿以内"或"突破 pressure 且量比>1.2"）
+- 失效：什么条件证明逻辑破（跌破 support 或 ma20、资金连续流出、政策落空，带阈值；必须给出支撑位）
+- 空间：距 pressure 与距 support 的空间比（风险收益比），以及上方阻力和下方支撑的具体指标位置（不写买卖指令）
 ## 09 风险与证伪
 板块名加粗。2~3条：每条写风险、证伪阈值、观察时点（如9:35、10:00）；至少一条是"指数护盘但个股失血"或"高位股补跌"这类反向风险。
 ## 10 本期结论
@@ -201,7 +221,30 @@ _MAJOR_PATTERNS = re.compile(
 )
 
 
-def _major_events(news: list[dict]) -> list[dict]:
+def _event_runup(text: str, boards: list[dict]) -> list[dict]:
+    """For an event headline, attach boards named in it plus their recent run-up.
+
+    The chat feedback: by the time a headline is out, money has often already moved.
+    We expose pct5/pct20/main5/main20 so the model can flag "已抢跑" vs "未计价".
+    """
+    hits = []
+    for r in boards:
+        name = r.get("name") or ""
+        if not name or len(name) < 2:
+            continue
+        # Match the board name or its stem (strip suffixes like 概念/产业/Ⅱ).
+        stem = re.sub(r"(概念股|概念|产业|Ⅱ|Ⅲ|指数)$", "", name)
+        if name in text or (len(stem) >= 2 and stem in text):
+            hits.append({
+                "name": name,
+                "pct5": r.get("pct5"), "pct20": r.get("pct20"),
+                "main5": r.get("main5"), "main20": r.get("main20"),
+                "pct": r.get("pct"),
+            })
+    return hits[:4]
+
+
+def _major_events(news: list[dict], boards: list[dict] | None = None) -> list[dict]:
     """Rank headlines by newsworthiness: source-ranked important flag + multi-source echo + keywords."""
     # Normalise the text so the same headline from different sources merges.
     def norm_key(text: str) -> str:
@@ -246,8 +289,11 @@ def _major_events(news: list[dict]) -> list[dict]:
     ranked.sort(key=lambda x: (-x["score"], x["time"]))
     out = []
     for r in ranked[:25]:
-        out.append({"time": r["time"], "text": r["text"][:140], "sources": sorted(s for s in r["sources"] if s),
-                    "topics": r["topics"], "score": r["score"], "important": r["important"]})
+        entry = {"time": r["time"], "text": r["text"][:140], "sources": sorted(s for s in r["sources"] if s),
+                 "topics": r["topics"], "score": r["score"], "important": r["important"]}
+        if boards:
+            entry["boards"] = _event_runup(r["text"], boards)
+        out.append(entry)
     return out
 
 
@@ -304,6 +350,23 @@ def _leader_concentration(industries: list[dict], concepts: list[dict]) -> list[
         counts.setdefault(leader, []).append(row.get("name", ""))
     ranked = sorted(counts.items(), key=lambda kv: -len(kv[1]))
     return [{"leader": name, "boards": boards[:6], "count": len(boards)} for name, boards in ranked if len(boards) >= 2][:8]
+
+
+def _tech_block(tech_map: dict, focus: list[dict], industries: list[dict]) -> dict:
+    """Keep indicators only for boards the model is likely to write about.
+
+    Covers focus concepts, consumer boards, and the day's biggest movers so the prompt
+    stays compact while still giving technical context for every candidate.
+    """
+    names = {r["name"] for r in focus}
+    names |= {r["name"] for r in sorted(industries, key=lambda r: -abs(r.get("pct", 0)))[:18]}
+    names |= {r["name"] for r in sorted(industries, key=lambda r: -abs(r.get("main", 0)))[:8]}
+    out = {}
+    for name in sorted(names):
+        ind = tech_map.get(name)
+        if ind:
+            out[name] = ind
+    return out
 
 
 def _lowbuy_candidates(rows: list[dict]) -> list[dict]:
@@ -381,10 +444,12 @@ def sanitize_context(ctx: dict) -> dict:
         "concepts_main5_top": [slim(r) for r in con_main5[:10]],
         "concepts_main5_bottom": [slim(r) for r in con_main5[-8:][::-1]],
         "divergence": _divergence(industries + focus),
+        "technicals": _tech_block(ctx.get("technicals") or {}, focus, industries),
+        "flow_signals": ctx.get("flow_signals") or {},
         "lowbuy_candidates": _lowbuy_candidates(industries + focus + (ctx.get("consumer_boards") or [])),
         "leader_concentration": _leader_concentration(industries, focus),
         "news": _clean_news(ctx.get("news") or [], industries, focus),
-        "major_events": _major_events(ctx.get("news") or []),
+        "major_events": _major_events(ctx.get("news") or [], industries + focus),
         "diff_prev_date": (ctx.get("diff") or {}).get("prev_date"),
         "diff": _diff_small(ctx, industries, focus),
         "global_markets": _clean_global(ctx.get("global_markets") or {}),
@@ -560,6 +625,29 @@ def template_report(ctx: dict) -> str:
         lines += ["## 消费/内需板块", "| 板块 | 涨跌幅 | 5日 | 主力今日(亿) | 主力5日(亿) |", "| --- | ---: | ---: | ---: | ---: |"]
         for r in sorted(consumers, key=lambda r: -r.get("pct", 0)):
             lines.append(f"| {r['name']} | {r.get('pct', 0):+.2f}% | {r.get('pct5', 0):+.2f}% | {r.get('main', 0):+.1f} | {r.get('main5', 0):+.1f} |")
+        lines.append("")
+
+    tech = ctx.get("technicals") or {}
+    if tech:
+        lines.append("## 技术面（同花顺板块日K）")
+        for name, ind in list(tech.items())[:20]:
+            lines.append(
+                f"- {name}：收 {ind.get('close')}｜MA20 {ind.get('ma20')}（{'上' if ind.get('above_ma20') else '下'}）"
+                f"｜MA60 {ind.get('ma60')}（{'上' if ind.get('above_ma60') else '下'}）"
+                f"｜布林%B {ind.get('boll_pct_b')}　带宽 {ind.get('boll_bandwidth')}%"
+                f"｜20日回撤 {ind.get('drawdown_20')}%｜量比 {ind.get('volume_ratio')}"
+                f"｜支撑 {ind.get('support')} / 压力 {ind.get('pressure')}"
+            )
+        lines.append("")
+    flow = ctx.get("flow_signals") or {}
+    if flow:
+        lines.append("## 资金流向信号")
+        label = {"sustained_in": "持续净流入", "probe": "单日试探", "distribute": "高位兑现", "crowded": "价涨钱走"}
+        for key, cn in label.items():
+            rows = flow.get(key) or []
+            if rows:
+                seg = "；".join(f"{r.get('name')}（今日{r.get('main')}亿/5日{r.get('main5')}亿/20日{r.get('main20')}亿）" for r in rows[:5])
+                lines.append(f"- {cn}：{seg}")
         lines.append("")
 
     news = (ctx.get("news") or [])

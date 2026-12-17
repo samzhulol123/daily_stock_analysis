@@ -310,6 +310,10 @@ def _mainline_debate(lines: list[str]) -> str:
                 fg, bg, bar = UP, "#fef2f2", UP
             elif "裁决" in label:
                 fg, bg, bar = "#92400e", "#fffbeb", "#d97706"
+            elif "技术" in label:
+                fg, bg, bar = "#0e7490", "#ecfeff", "#0891b2"
+            elif "资金" in label:
+                fg, bg, bar = "#6d28d9", "#f5f3ff", "#7c3aed"
             else:
                 fg, bg, bar = "#334155", "#f8fafc", "#cbd5e1"
             body_html = _bold_boards(_dir_span(_inline(body)))
@@ -377,6 +381,8 @@ def _lowbuy_cards(lines: list[str]) -> str:
                 fg, bg, bar = "#b91c1c", "#fef2f2", "#dc2626"
             elif "逻辑" in label:
                 fg, bg, bar = "#6d28d9", "#f5f3ff", "#7c3aed"
+            elif "位置" in label:
+                fg, bg, bar = "#0e7490", "#ecfeff", "#0891b2"
             else:
                 fg, bg, bar = "#334155", "#f8fafc", "#cbd5e1"
             body_html = _bold_boards(_dir_span(_inline(body)))

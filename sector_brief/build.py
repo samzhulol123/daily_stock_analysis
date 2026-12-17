@@ -9,6 +9,7 @@ from pathlib import Path
 import config
 import llm
 import sources
+import tech
 
 ROOT = Path(__file__).resolve().parent
 # In the combined daily_stock_analysis repo, keep state under data/sector_brief and
@@ -408,6 +409,15 @@ def build(options: dict | None = None) -> dict:
     missing_focus = [n for n in focus_names if n not in concept_lookup]
     consumers = consumer_boards(industries, [r for r in concepts if not is_junk_board(r["name"])])
 
+    # Technical layer: MA / Bollinger / drawdown / volume ratio for tech + consumer boards.
+    technicals = {}
+    if not options.get("no_tech"):
+        try:
+            technicals = tech.attach_technicals(industries, [r for r in concepts if not is_junk_board(r["name"])],
+                                                focus=focus, consumers=consumers, limit=48)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"tech: {exc}")
+
     history = load_history()
     clean_concepts = [r for r in concepts if not is_junk_board(r["name"])]
 
@@ -467,6 +477,42 @@ def build(options: dict | None = None) -> dict:
             "change_pct": round((amt_today / amt_prev - 1) * 100, 1),
         }
 
+    # Money-flow signals: sustained accumulation vs one-day spike, and price/money divergence.
+    def classify_flow(r: dict) -> str:
+        main, m5, m20 = r.get("main") or 0, r.get("main5") or 0, r.get("main20") or 0
+        pct5 = r.get("pct5") or 0
+        if main > 0 and m5 > 0 and m20 > 0:
+            return "持续净流入"
+        if main > 0 and m20 < 0:
+            return "单日试探（20日为负）"
+        if main > 0 and m5 > 0 and m20 <= 0:
+            return "5日回补（20日仍负）"
+        if main < 0 and m20 > 0:
+            return "高位兑现"
+        if main < 0 and m5 < 0 and m20 < 0:
+            return "持续流出"
+        if pct5 > 8 and main < 0:
+            return "价涨钱走（拥挤）"
+        return "中性"
+
+    flow_rows = []
+    for r in industries + clean_concepts:
+        label = classify_flow(r)
+        if label == "中性":
+            continue
+        flow_rows.append({
+            "name": r["name"], "type": label,
+            "pct": r.get("pct"), "pct5": r.get("pct5"),
+            "main": r.get("main"), "main5": r.get("main5"), "main20": r.get("main20"),
+            "up": r.get("up"), "total": r.get("total"),
+        })
+    flow_signals = {
+        "sustained_in": [x for x in flow_rows if x["type"] == "持续净流入"][:8],
+        "probe": [x for x in flow_rows if x["type"] in ("单日试探（20日为负）", "5日回补（20日仍负）")][:8],
+        "distribute": [x for x in flow_rows if x["type"] == "高位兑现"][:8],
+        "crowded": [x for x in flow_rows if x["type"] == "价涨钱走（拥挤）"][:6],
+    }
+
     # Session: premarket (before 09:30), midday (11:30-13:00), postmarket (after 15:00).
     # Override via options["session"] so a cron slot can force the intended slot (cron can run late).
     forced = (options.get("session") or "").strip().lower() or None
@@ -513,6 +559,8 @@ def build(options: dict | None = None) -> dict:
         "news": tagged,
         "diff": diff,
         "missing_focus": missing_focus,
+        "technicals": technicals,
+        "flow_signals": flow_signals,
         "global_markets": global_markets,
         "prev_brief": load_prev_brief(title_date, session),
         "errors": errors,
