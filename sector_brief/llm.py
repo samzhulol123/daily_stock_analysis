@@ -60,7 +60,7 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 【四、推演与验证】
 - 基准/乐观/悲观三种情景+概率（合计100%）+各带触发条件（时间点+数值）+对应方向。
 - 主线判定四选一：延续/高开兑现/低开修复/高低切，附可检查条件（如竞价高开>5%、A50涨幅不到外围一半、开盘30分钟不创新高且主力转流出=高开兑现）。
-- 若数据有 prev_brief（上期定调与观察点），写"上期跟踪：兑现/未兑现/需修正+原因"，改观点要说清是数据变了还是逻辑变了；没有就写"首期，无对照"。
+- 若数据有 prev_brief 或 retro（上期预测对照真实行情），写"上期跟踪：兑现/未兑现/需修正+原因"，改观点要说清是数据变了还是逻辑变了；没有就写"首期，无对照"。
 - 多空并列：每个主线至少写一条最强空头论点+反驳条件；反偏见自检：不只找看多证据、不只信概念叙事、不把线索当业绩、不把短期涨幅当趋势、不忽略拥挤度。
 - 不编造，数据缺失就标注缺失并写明数据截至时间。
 
@@ -117,7 +117,7 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 - 乐观情景（约Y%）：什么条件下转强 + 对应方向
 - 悲观情景（约Z%）：什么条件下转弱 + 对应方向
 - 主线判定：延续/高开兑现/低开修复/高低切——条件……
-- 上期跟踪：兑现/未兑现/需修正+原因；无则"首期，无对照"
+- 上期跟踪：必须依据数据 `retro`（上期预测对照真实行情）的次日涨跌写"兑现/未兑现/需修正+原因"；若 retro 为空才写"首期，无对照"
 **全局风险**（每条一行，用 "- " 开头，2~3条全市场级风险，每条带阈值和观察时点）：
 ## 02 昨日A股与外盘
 先写 A 股昨日盘面（简洁，每条一行，用 "- " 开头）：
@@ -533,6 +533,7 @@ def sanitize_context(ctx: dict) -> dict:
         "diff": _diff_small(ctx, industries, focus),
         "global_markets": _clean_global(ctx.get("global_markets") or {}),
         "prev_brief": _prev_brief_check(ctx),
+        "retro": ctx.get("retro") or {},
         "errors": ctx.get("errors") or [],
         "missing_focus": ctx.get("missing_focus") or [],
     }
@@ -688,8 +689,9 @@ ANALYST_RULES = """通用规则（所有角色都必须遵守）：
 3. 必须标注证据强度：【强】= 今日/5日/20日资金与涨幅同向且家数过半；【中】= 部分同向或只有单日数据；【弱】= 仅题材/情绪/单边数据。
 4. 必须区分"已反映/已抢跑"（该板块前一交易日已涨或主力已流入）与"未计价"（还没动），用前一交易日涨跌幅与主力净流入验证。
 5. 禁止空话（值得关注/基本面良好/需观察/建议谨慎/优先观察/不排除/不排除等）；禁止英文指标名（用20日线/60日线/20日高点/20日低点/布林位置/量比）；禁止写完整简报的 Markdown 大标题。
-6. A股个股只在"低吸观察标的"语境里出现（用数据里 lowbuy_stocks 或领涨股，标观察参考）；其他位置一律写板块名，不点名个股。美股龙头可以点名。
+6. A股个股只在 05 的「个股观察」与 06 的「观察标的」里出现（只能用 mainline_stocks / lowbuy_stocks 候选池，标观察参考）；其他位置一律写板块名，不点名个股。美股龙头可以点名。
 7. 观点冲突时相信数据；不要为了显得有深度而硬凑不存在的逻辑，逻辑不成立就直说"不成立"。
+8. 必须查看 `retro`（上期预测对照与统计）：如果历史统计显示某类决策或某类低吸胜率偏低，今天的判断要主动修正，不能重复同样的偏差；不要因为上期看错就反向硬拗，要用今天的数字说话。
 """
 
 NEWS_PROMPT = """你是消息面/政策研究员（第1轮·并行角色之一）。你的任务是只看消息与政策，不看技术图形，输出"哪些消息真正影响A股板块"。可引用数据里的 major_events、news（含 topics）、policy 条目。
@@ -735,7 +737,7 @@ TECH_PROMPT = """你是技术面与资金面研究员（第1轮·并行角色之
 
 """
 
-US_CHAIN_PROMPT = """你是跨市场研究员（第1轮·并行角色之一）。只看数据里的 global_markets（us_leaders、futures、indices、bonds、fx、asia_peers），看隔夜外盘与美股龙头如何传导到A股。美股龙头可点名，A股不点名个股（除 a_share_chain 公司池按模板照抄）。
+US_CHAIN_PROMPT = """你是跨市场研究员（第1轮·并行角色之一）。只看数据里的 global_markets（us_leaders、futures、indices、bonds、fx、asia_peers、hk_tech），看隔夜外盘与美股/港股龙头如何传导到A股。美股/港股龙头可点名，A股不点名个股（除 a_share_chain 公司池按模板照抄）。
 
 严格按下面模板输出（纯文本要点，700~1000字）：
 
@@ -745,7 +747,10 @@ US_CHAIN_PROMPT = """你是跨市场研究员（第1轮·并行角色之一）�
 【二、美股龙头 → A股上下游公司池（引用 a_share_chain）】
 每只选中龙头一行：龙头（涨跌%）→ 环节1：代码 名称、…；环节2：代码 名称、…（照抄数据，标"观察参考，不构成买卖建议"）；优先挑异动最大的 2~3 只展开，不超过 4 只
 
-【三、隔夜外盘六行（每行≤60字：指标+数值变化+传导路径+是否已反映+反例）】
+【三、港股大模型/科技与AI应用映射】
+- 恒生科技与 hk_tech 里异动最大的 1~2 只（腾讯/阿里/百度/快手/商汤/范式智能等）＋ Anthropic 等大模型美股：写涨跌与对 A 股 AI应用/软件/传媒/数据要素 的映射，标已抢跑/未计价
+
+【四、隔夜外盘六行（每行≤60字：指标+数值变化+传导路径+是否已反映+反例）】
 - 美债/利差：…
 - 原油：…
 - 黄金/铜：…
@@ -754,10 +759,175 @@ US_CHAIN_PROMPT = """你是跨市场研究员（第1轮·并行角色之一）�
 - 亚太（KOSPI/日经/台湾加权）：…
 每行写到受益/承压板块必须写具体板块名，并用 **利好** / **利空** 标在板块名前。
 
-【四、跨市场结论】
+【五、跨市场结论】
 - 明天 A 股开盘最可能受哪 2~3 条外部因素驱动；哪些是反例/变量
 
 """
+
+FLOW_PROMPT = """你是资金面与仓位结构研究员（第1轮·并行角色之一）。只看资金相关字段：industries/concepts 的 main/main5/main20、flow_signals、global_markets.index_flow / market_flow / margin / etf_shares、market（涨跌家数/涨停跌停/连板/晋级率）、indices_style 与 ETF 锚。不看新闻叙事，输出"钱从哪里来、往哪里去、能持续多久"。
+
+严格按下面模板输出（纯文本要点，700~1000字）：
+
+【一、全市场资金水位】
+- 三大指数/行业汇总主力净额（今日/5日/20日）、融资余额环比、宽基ETF份额变化 → 判断是增量、存量还是减量博弈（证据强度【强/中/弱】）
+- 涨跌家数、涨停/跌停、最高连板、晋级率、昨日涨停溢价 → 情绪温度与所处周期
+
+【二、钱在板块间怎么切】
+- 今日净流入前3与净流出前3（附5日/20日方向）→ 是高低切换、主线聚焦还是单日脉冲
+- 哪些板块是"持续净流入"（今日/5日/20日同正）、哪些是"高位兑现"（今日流出但20日仍正）、哪些是"价涨钱走"（拥挤）
+
+【三、资金对主线/低吸的约束】
+- 对今天最强的 2~3 个候选主线：资金能否支撑继续走强（5日/20日是否同向、单日占比是否过高）
+- 对低吸候选：哪些是真承接（回调缩量、5日/20日未派发），哪些是接飞刀（20日持续流出且今日无回流）
+
+【四、资金面结论与风险】
+- 一句话：今天钱最认哪条线、最不认哪条线；什么资金阈值出现就说明判断失效（时间点+数值）
+
+"""
+
+RETRO_PROMPT = """你是复盘研究员（第1轮·并行角色之一）。只看数据里的 `retro`（上期预测 vs 次日实际、按决策分组的胜率、低吸与个股次日表现、历史教训）以及 `prev_brief`，不看今天新闻。
+
+严格按下面模板输出（纯文本要点，500~800字）：
+
+【一、上一期预测兑现情况】
+- 逐条对照 retro.evaluated：主线的 决策（加仓/观望/减仓）与次日实际涨跌是否一致；低吸板块 ETF 次日涨跌、是否跌破20日线；观察个股次日涨跌与相对指数超额
+- 点名兑现最典型的1条与偏差最大的1条，带具体数字
+
+【二、系统性偏差诊断】
+- 结合 retro.stats：加仓/观望/减仓哪类胜率高/低；低吸次日胜率与均值；个股相对指数超额；给出最可能的原因（如高估延续性、追高、忽视事件风险、低吸过早等）
+- 如果统计样本 n<4 或为空，直接写"样本不足，暂不形成统计结论"
+
+【三、今天的修正清单（可执行）】
+- 3~4 条针对今天的具体纪律：例如"加仓决策需同时满足…否则降为观望""低吸需等ETF回踩20日线不破"等；必须结合今天数据中同类信号来写
+- 提醒上期教训（retro.lessons）里哪一条今天仍然适用
+
+"""
+
+REDTEAM_PROMPT = """你是红队证伪官（第3轮·并行角色）。你的唯一任务是挑战当前多空辩论中可能形成的共识：找出被忽略的反面证据、被过度解读的资金/技术信号、以及会让今天判断整体出错的尾部风险。
+
+输入包含：原始数据、第1轮分析师笔记、多头与空头第1轮立论、以及 retro 复盘教训。
+严格按下面模板输出（纯文本要点，600~900字）：
+
+【一、共识盲点（逐条挑 2~3 个最容易被忽视的反面证据）】
+- 哪个板块/方向的多头证据可能是"对倒/单日脉冲/已计价"？用数据数字反驳
+- 哪个风险被两头同时低估（例如事件、流动性、拥挤度、外围映射）？
+
+【二、证据强度复核】
+- 指出 1~2 处引用数据但不支持结论、或把缺失字段当利好/利空的推理
+
+【三、复盘教训是否被重复】
+- 对照 retro.stats/lessons，今天的判断是否在重复历史高胜率/低胜率偏差？
+
+【四、如果今天只能保留一个最稳健的结论】
+- 写一句最有把握的结论 + 一个最容易错的结论（带证伪阈值）
+
+"""
+
+REDTEAM_CHECKLIST = "红队证伪官只负责挑战共识、找盲点，不负责重新裁决；主裁判必须逐条回应红队质疑是否成立。"
+
+EVENT_PROMPT = """你是事件前瞻研究员（第1轮·并行角色之一）。只看数据里的 global_markets.calendar（今明后天的宏观数据、央行、财报、政策事件）、global_markets.us_leaders 的财报/异动与 news 里尚未发生的预告类事件，不看今日盘面涨跌。
+
+严格按下面模板输出（纯文本要点，600~900字）：
+
+【一、未来 1~2 天高重要性事件（按时间顺序，5星必写，3~4星挑重点）】
+每条一行：时间 + 地区 + 事件 + 市场预期/前值（有就写数字）+ 对 A 股哪个板块/风格的影响路径（盈利/估值/情绪）+ 验证点（若…则…）
+
+【二、事件 × 板块映射】
+- 对每个事件：若好于预期/差于预期，分别利好与利空哪些具体板块；已公布的数据要写今值对比预期（超预期/不及预期）
+- 标出其中 1~2 个最可能改变明日主线节奏的事件
+
+【三、事件风险清单】
+- 哪些事件可能放大回撤（给阈值与观察时点）；哪些已被市场计价（用板块5日/20日涨幅与主力验证）
+
+"""
+
+RISK_JUDGE_PROMPT = """你是首席风控官（第4轮·并行裁判之一）。你只负责风险与纪律，不做鼓励性裁决：阅读第1轮笔记、两轮多空辩论、红队证伪，对所有候选判断做压力测试。只输出风控裁决（600~900字）：
+
+【一、最脆弱环节 Top 3】
+- 今日判断中最可能出错的 3 个环节（板块/决策/时点），每个带反面证据数字与触发阈值
+
+【二、决策胶囊复核】
+- 对主裁判/多空给出的 加仓/观望/减仓 逐项复核：哪些应降级（加仓→观望、观望→减仓），为什么；宁紧勿松
+
+【三、事件与流动性压力】
+- 未来1~2天事件（calendar）对持仓决策的潜在冲击；若发生，哪个板块先受损、失效阈值是多少
+
+【四、强制风控条款】
+- 给出 2~3 条今天必须遵守的硬约束（如"高开>3%不追""跌破X减仓""10:00前不定方向"）
+
+"""
+
+FINAL_JUDGE_PROMPT = """你是首席策略官/终审裁判（第4轮·终审）。你会看到主裁判的裁决、首席风控官的风控复核、红队证伪官与四派选股结果。请把主裁判与风控官的分歧合并成最终裁决，只输出最终裁决（供主笔写 02~06 与 01 使用），不要写完整简报。
+
+严格按下面模板输出（纯文本，900~1300字）：
+
+【一、强侧主线裁决（2~3个板块）】
+每个板块一小节：
+- 板块名｜状态（共振/修复/脉冲）｜决策胶囊（加仓/观望/减仓，必须三选一并给一句理由；风控官要求降级且理由成立时必须降级）
+- 裁判：偏多/偏空/均衡；证据更硬的一方是谁、为什么（引用两轮辩论与红队里的关键数字）
+- 交锋纪要（3轮，每轮一句话：多头说…空头说…红队质疑…裁判采信…）
+- 右侧风险：追高代价（数字）、承接位、失效阈值、最晚观察时点；并结合 calendar 写未来 1~2 天的事件触发
+
+【二、左侧低吸方向（1~2个）】
+每个：板块名｜类型（回踩承接/超跌修复/突破回踩/资金反转）｜逻辑（数字）｜位置（ETF价位/20日线/回撤/量比）｜观察标的（用选股裁判名单）｜触发｜失效｜空间（风险收益比）；风控官认为应收紧的条件要写进失效/触发
+
+【三、重要大事 Top 4~7】（每条：事件（来源）｜板块传导｜已抢跑/未计价）
+【四、昨日A股与外盘】4~6 行（大盘/资金/融资/ETF + 隔夜外盘6行 + 美股龙头链条1~3只）
+【五、政策 3~4 条】每条：【板块·利好/利空·强/中/弱·情绪/中期】结论｜依据（层级·增量·阶段·预期差·受益/承压·跟踪节点）
+【六、盘面与情绪】一句话压缩
+【七、今日推演】基准/乐观/悲观三情景+概率+触发条件；主线判定（延续/高开兑现/低开修复/高低切）；上期跟踪（基于 retro 实际结果写兑现/未兑现/需修正+原因，样本不足写"首期，无对照"）
+【八、全局风险 2~3 条】带阈值与观察时点，纳入风控官强制条款
+【九、一句话定调 + 一句话结论】定调（偏多/震荡/谨慎，≤60字）｜结论（≤40字，写最该盯的一件事及失效条件）
+
+所有判断带数字与可观察阈值；禁止空话、禁止英文指标名；A股个股只在 05「个股观察」与 06「观察标的」出现。"""
+
+FACTCHECK_PROMPT = """你是事实核对与一致性审查员。你会看到刚写好的简报正文与原始数据JSON（含 technicals/indices/market/technicals 等）。你不重写全文，只输出需要修正的问题清单（纯文本要点，≤500字）：
+
+检查项：
+1. 数字与原始数据是否一致（指数/板块涨跌、主力净额、ETF价位、均线、20日高点、涨停家数等）；列出错误处与正确值
+2. 是否出现不存在的板块/个股或链外个股；05/06 个股是否都来自 mainline_stocks/lowbuy_stocks 的候选池
+3. 结构是否完整：01 一句话结论/盘面与情绪/今日推演/全局风险，02 昨日A股与外盘，03 重要大事，04 事件前瞻，05 主线博弈（每卡 数据/技术/资金/多头/空头/交锋/裁决/个股观察/风险），06 低吸布局（每块 逻辑/位置/观察标的/触发/失效/空间）
+4. 决策胶囊是否与裁决一致；06 是否用 ETF 价位而不是板块指数点位；是否出现英文指标名
+
+输出格式：
+【必须修正】逐条（位置+错误+应改为）
+【建议修正】逐条
+若全部通过，输出"【通过】无需修正"。
+"""
+
+REVISE_PROMPT = """你是简报主笔的修订助手。根据事实核对清单对简报正文做最小必要修正：只改被指出的错误/不一致处，保持原有结构、栏目编号与文风，不要扩写、不要删栏目。
+
+硬约束：
+- 只输出修正后的完整简报 Markdown（含标题行与 01~06），不要输出解释、不要输出核对清单
+- 修正数字/个股以原始数据 JSON 为准；无法确认的数字改为保守表述或删除
+- 05/06 个股必须与【个股观察 PK 结果】及候选池一致；06 价位必须用 ETF 价位
+- 保持 01 今日推演仍在最前面；格式与加粗规则不变"""
+
+
+def _build_retro_block(ctx: dict) -> str:
+    """Compact retro context as prompt text (also reused in prompts)."""
+    retro = sanitize_context(ctx).get("retro") or {}
+    if not retro:
+        return "无历史复盘数据（首期）。"
+    return json.dumps(retro, ensure_ascii=False, separators=(",", ":"))
+
+
+def _parse_retro_memo(text: str) -> str:
+    """Extract the actionable correction list from the retro analyst memo."""
+    if not text:
+        return ""
+    m = re.search(r"【三、今天的修正清单[^\n]*\n(.*?)(?=\n【|\Z)", text, flags=re.S)
+    return (m.group(1) if m else text).strip()[:2000]
+
+
+def _split_sections(body: str) -> dict[str, str]:
+    """Split '## 01 ...' style sections into {number: text}."""
+    out: dict[str, str] = {}
+    for part in re.split(r"(?m)^(?=##\s)", body or ""):
+        m = re.match(r"^##\s*(\d{1,2})", part)
+        if m:
+            out[m.group(1)] = part
+    return out
 
 DEBATE_RULE = """辩论纪律：
 - 只针对数据里当日最强的 2~3 个强侧板块（若技术面笔记已给出候选，以它为准；没有就用涨幅/资金前列自行判定）。
@@ -806,12 +976,16 @@ STOCK_VALUE_PROMPT = """你是稳健/风控派选股分析师（第1轮·并行�
 """ + STOCK_PICK_RULES + """
 重点看：不追高（5日涨幅不过热）、流通市值适中、技术位离支撑近/离压力远、回撤可控；明确写出每只票的失效条件（跌破哪里）。输出纯文本要点。"""
 
-STOCK_PK_PROMPT = """你是选股多空对决主持人（第2轮·PK质询）。你会看到三位选股分析师（趋势派/资金派/稳健派）的提名，请逐板块列出所有被提名的候选，指出：
+STOCK_CATALYST_PROMPT = """你是催化与预期差派选股分析师（第1轮·并行提名）。从政策/事件/美股港股龙头映射/超跌反转首日的角度，为给定的强势主线板块与低吸板块各挑出 1~2 只最值得跟踪的个股。
+""" + STOCK_PICK_RULES + """
+重点看：直接受益于当日重要政策或美股龙头映射、处于资金回流首日/强分支龙头、预期差尚未被充分定价（今日涨幅尚不极端）；不要选已经兑现利好的高位票。输出纯文本要点。"""
+
+STOCK_PK_PROMPT = """你是选股多空对决主持人（第2轮·PK质询）。你会看到四位选股分析师（趋势派/资金派/稳健派/催化派）的提名，请逐板块列出所有被提名的候选，指出：
 - 同一板块里谁最硬、谁被高估（拥挤/涨幅过大/无基本面映射）；对每位提名者提出最强的一条质疑（带数字）
-- 三个风格分歧最大的是哪只，分歧点是什么
+- 四个风格分歧最大的是哪只，分歧点是什么
 输出纯文本要点（不写完整简报），供选股裁判裁决。"""
 
-STOCK_JUDGE_PROMPT = """你是选股裁判（第3轮·优中选优）。综合三位分析师提名与 PK 质询，逐板块给出最终 1~2 只"最适合现在跟踪"的票（主线右侧、低吸左侧分别给）。
+STOCK_JUDGE_PROMPT = """你是选股裁判（第3轮·优中选优）。综合四位分析师提名与 PK 质询，逐板块给出最终 1~2 只"最适合现在跟踪"的票（主线右侧、低吸左侧分别给）。
 要求：
 - 每只：代码 名称｜今日涨跌｜现价与20日线关系｜量比/换手｜入选理由（1句带数字）｜风险点｜观察/失效条件（用价位或均线写）｜风格标注（趋势/资金/稳健）
 - 明确说明为什么淘汰其他被提名者（1句/个）；宁缺毋滥，没合适的写"暂无"
@@ -819,7 +993,7 @@ STOCK_JUDGE_PROMPT = """你是选股裁判（第3轮·优中选优）。综合�
 输出纯文本要点，供主笔写入 05 和 06 的"个股观察"小节。"""
 
 
-JUDGE_PROMPT = """你是首席策略官/裁判（第4轮·汇总裁决）。阅读第1轮三份笔记（消息面/技术面/美股链条）以及多头/空头两轮辩论，做最终裁决。只输出裁决内容（供主笔写 02~06 与 01 使用），不要写完整简报。
+JUDGE_PROMPT = """你是首席策略官/裁判（第4轮·汇总裁决）。阅读第1轮六份笔记（消息面/技术面/美股链条/资金面/事件前瞻/复盘）、多头/空头两轮辩论以及红队证伪，做最终裁决。只输出裁决内容（供主笔写 02~06 与 01 使用），不要写完整简报。必须逐条回应红队质疑是否成立，并把 retro 里的历史偏差（哪类决策/低吸历史胜率低）纳入修正。
 
 严格按下面模板输出（纯文本，900~1300字）：
 
@@ -848,7 +1022,7 @@ JUDGE_PROMPT = """你是首席策略官/裁判（第4轮·汇总裁决）。阅�
 【九、一句话定调 + 一句话结论】
 定调（偏多/震荡/谨慎，≤60字）｜结论（≤40字，写最该盯的一件事及失效条件）
 
-所有判断带数字与可观察阈值；禁止空话、禁止英文指标名；A股个股只在低吸观察标的中出现。"""
+所有判断带数字与可观察阈值；禁止空话、禁止英文指标名；A股个股只在 05「个股观察」与 06「观察标的」出现。"""
 
 
 def _with_rules(prompt: str) -> str:
@@ -907,9 +1081,10 @@ def _exchange_memo(ctx: dict, cfg: dict, prompt: str, own: str, other: str, labe
 
 
 def _stock_pick_pk(ctx: dict, cfg: dict, data: str, r1_block: str, timeout: int) -> str:
-    """Parallel stock-pick PK: 3 style analysts nominate -> debate -> judge picks."""
+    """Parallel stock-pick PK: 4 style analysts nominate -> 2 PK challenges -> judge picks."""
     import concurrent.futures as _cf
-    roles = [("趋势派", STOCK_TREND_PROMPT), ("资金派", STOCK_FLOW_PROMPT), ("稳健派", STOCK_VALUE_PROMPT)]
+    roles = [("趋势派", STOCK_TREND_PROMPT), ("资金派", STOCK_FLOW_PROMPT),
+             ("稳健派", STOCK_VALUE_PROMPT), ("催化派", STOCK_CATALYST_PROMPT)]
     notes: dict[str, str] = {}
     user = ("【原始数据JSON（含 mainline_stocks / lowbuy_stocks / stock_techs 候选池）】\n" + data +
             "\n\n【第1轮分析师笔记】\n" + r1_block +
@@ -921,7 +1096,7 @@ def _stock_pick_pk(ctx: dict, cfg: dict, data: str, r1_block: str, timeout: int)
                 futs[ex.submit(_chat, cfg, [
                     {"role": "system", "content": _with_rules(prompt)},
                     {"role": "user", "content": user},
-                ], 9000, timeout, model=_role_model(cfg, "debate"), role=f"选股-{label}")] = label
+                ], 8000, timeout, model=_role_model(cfg, "debate"), role=f"选股-{label}")] = label
             for fut in _cf.as_completed(futs):
                 label = futs[fut]
                 try:
@@ -933,44 +1108,70 @@ def _stock_pick_pk(ctx: dict, cfg: dict, data: str, r1_block: str, timeout: int)
     if not any(notes.values()):
         return ""
     nom_block = "\n\n".join(f"【{k}提名】\n{v}" for k, v in notes.items() if v)
+
+    # Two independent PK interrogators: one attacks crowding/value, one attacks catalysts/flow.
+    pk_prompts = [
+        ("PK-A", "你是选股PK质询员A（价值与风控视角）。逐板块挑出被提名者中 拥挤/涨幅过大/无基本面映射 的票，给每位提名者一条带数字的最强质疑，并指出最值得保留的1只。"),
+        ("PK-B", "你是选股PK质询员B（资金与催化视角）。逐板块挑出 资金不认/催化已计价/仅是跟风 的票，给每位提名者一条带数字的最强质疑，并指出最值得保留的1只。"),
+    ]
+    pks: dict[str, str] = {}
     try:
-        pk = _chat(cfg, [
-            {"role": "system", "content": _with_rules(STOCK_PK_PROMPT)},
-            {"role": "user", "content": "【候选池数据】\n" + data + "\n\n" + nom_block + "\n\n请逐板块做 PK 质询。"},
-        ], 8000, timeout, model=_role_model(cfg, "debate"), role="选股-PK")
+        with _cf.ThreadPoolExecutor(max_workers=2) as ex:
+            futs = {}
+            for label, sysmsg in pk_prompts:
+                futs[ex.submit(_chat, cfg, [
+                    {"role": "system", "content": _with_rules(sysmsg)},
+                    {"role": "user", "content": ("【候选池数据】\n" + data + "\n\n" + nom_block +
+                                                 "\n\n【PK质询总纲】\n" + STOCK_PK_PROMPT)},
+                ], 6000, timeout, model=_role_model(cfg, "debate"), role=f"选股-{label}")] = label
+            for fut in _cf.as_completed(futs):
+                label = futs[fut]
+                try:
+                    pks[label] = fut.result()
+                except Exception:  # noqa: BLE001
+                    pks[label] = ""
     except Exception:  # noqa: BLE001
-        pk = ""
+        pks = {}
+    pk = "\n\n".join(f"【{k}】\n{v}" for k, v in pks.items() if v)
     try:
         pick = _chat(cfg, [
             {"role": "system", "content": _with_rules(STOCK_JUDGE_PROMPT)},
             {"role": "user", "content": ("【候选池数据】\n" + data + "\n\n" + nom_block +
                                          "\n\n【PK质询】\n" + pk + "\n\n请给最终每板块 1~2 只。")},
-        ], 9000, timeout, model=_role_model(cfg, "judge"), role="选股-裁判")
+        ], 8000, timeout, model=_role_model(cfg, "judge"), role="选股-裁判")
     except Exception:  # noqa: BLE001
         pick = ""
-    return (f"【三派提名】\n{nom_block}\n\n【PK质询】\n{pk}\n\n【选股裁判最终名单】\n{pick}").strip()
+    return (f"【四派提名】\n{nom_block}\n\n【PK质询】\n{pk}\n\n【选股裁判最终名单】\n{pick}").strip()
 
 
 def call_llm(ctx: dict, cfg: dict, timeout: int = 180) -> str:
-    """Multi-round parallel pipeline:
+    """Multi-round parallel pipeline (11+ stage assembly line):
 
-    Round 1 (parallel): 消息面 / 技术面 / 美股链条 three analysts.
-    Round 2 (parallel): 多头立论 / 空头立论 (see round-1 memos).
-    Round 3 (parallel): 多头反驳 / 空头反驳 (each sees the other side's round-2).
-    Round 4: 裁判 (judge) merges rounds 1-3 into verdicts/decisions/forecast.
-    Round 5: 主笔 writes the final 6-section brief from data + all memos.
-    Round 6: 主编 regenerates 01 今日定调 from the finished brief and puts it on top.
+    Round 1 (parallel, 6): 消息面 / 技术面 / 美股链条 / 资金面 / 事件前瞻 / 复盘研究员.
+    Round 2 (parallel, 2): 多头立论 / 空头立论.
+    Round 3 (parallel, 2): 多头反驳 / 空头反驳.
+    Round 3.5 (parallel, independent): 选股 PK (4提名->2质询->选股裁判) 与 红队证伪官同时跑.
+    Round 4 (parallel, 2): 主裁判 + 首席风控官.
+    Round 4.5: 终审裁判合并主裁/风控分歧.
+    Round 5: 主笔写 6 栏简报.
+    Round 5.5: 事实核对 -> 主笔最小修订 (如有问题).
+    Round 6: 主编重新生成 01 今日推演并置顶.
     """
-    # Round 1
-    r1 = _parallel(cfg, [("消息面", NEWS_PROMPT), ("技术面", TECH_PROMPT), ("美股链条", US_CHAIN_PROMPT)], ctx, timeout)
+    import concurrent.futures as _cf
+
+    # Round 1: 6 parallel analysts (all share full data)
+    r1_roles = [
+        ("消息面", NEWS_PROMPT), ("技术面", TECH_PROMPT), ("美股链条", US_CHAIN_PROMPT),
+        ("资金面", FLOW_PROMPT), ("事件前瞻", EVENT_PROMPT), ("复盘", RETRO_PROMPT),
+    ]
+    r1 = _parallel(cfg, r1_roles, ctx, timeout)
     data = json.dumps(sanitize_context(ctx), ensure_ascii=False, separators=(",", ":"))
     r1_block = "\n\n".join(f"【{k}笔记】\n{v}".strip() for k, v in r1.items() if v)
 
     # Round 2: bull vs bear (parallel)
     r2_user = ("【原始数据JSON】\n" + data + "\n\n" + r1_block +
-               "\n\n请基于以上消息面/技术面/美股链条笔记，完成第1轮立论。")
+               "\n\n请基于以上第1轮全部笔记（消息面/技术面/美股链条/资金面/事件前瞻/复盘），完成第1轮立论。")
     r2: dict[str, str] = {}
-    import concurrent.futures as _cf
     try:
         with _cf.ThreadPoolExecutor(max_workers=2) as ex:
             fb = ex.submit(_chat, cfg, [
@@ -1014,46 +1215,186 @@ def call_llm(ctx: dict, cfg: dict, timeout: int = 180) -> str:
     debate = (f"【多头第1轮】\n{r2.get('多头立论', '')}\n\n【空头第1轮】\n{r2.get('空头立论', '')}\n\n"
               f"【多头第2轮反驳】\n{r3.get('多头反驳', '')}\n\n【空头第2轮反驳】\n{r3.get('空头反驳', '')}")
 
-    # Round 3.5: stock-pick PK (parallel nominations -> PK -> judge)
-    stock_block = ""
-    try:
-        stock_block = _stock_pick_pk(ctx, cfg, data, r1_block, timeout)
-    except Exception as exc:  # noqa: BLE001
-        print(f"[llm] stock pick pk failed: {exc}", flush=True)
+    # Round 3.5: run stock-pick PK and red-team falsifier concurrently
+    def _redteam() -> str:
+        user = ("【原始数据JSON】\n" + data + "\n\n【第1轮分析师笔记】\n" + r1_block +
+                "\n\n【多空两轮辩论】\n" + debate +
+                "\n\n请以红队证伪官身份挑战当前共识、找盲点，按模板输出。")
+        try:
+            return _chat(cfg, [
+                {"role": "system", "content": _with_rules(REDTEAM_PROMPT + "\n" + REDTEAM_CHECKLIST)},
+                {"role": "user", "content": user},
+            ], max_tokens=9000, timeout=timeout, model=_role_model(cfg, "debate"), role="红队证伪")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[llm] role 红队证伪 failed: {exc}", flush=True)
+            return ""
 
-    # Round 4: judge
+    stock_block, redteam = "", ""
     try:
-        verdict = _chat(cfg, [
-            {"role": "system", "content": JUDGE_PROMPT},
-            {"role": "user", "content": (
-                "【原始数据JSON】\n" + data + "\n\n" + r1_block + "\n\n" + debate +
-                "\n\n请给出最终裁决（供主笔撰写简报使用）。")},
-        ], max_tokens=16000, timeout=timeout, model=_role_model(cfg, "judge"), role="裁判")
+        with _cf.ThreadPoolExecutor(max_workers=2) as ex:
+            f_stock = ex.submit(_stock_pick_pk, ctx, cfg, data, r1_block, timeout)
+            f_red = ex.submit(_redteam)
+            try:
+                stock_block = f_stock.result()
+            except Exception as exc:  # noqa: BLE001
+                print(f"[llm] stock pick pk failed: {exc}", flush=True)
+            try:
+                redteam = f_red.result()
+            except Exception as exc:  # noqa: BLE001
+                print(f"[llm] red team failed: {exc}", flush=True)
     except Exception as exc:  # noqa: BLE001
-        print(f"[llm] role 裁判 failed: {exc}", flush=True)
-        verdict = ""
+        print(f"[llm] round3.5 parallel failed: {exc}", flush=True)
+
+    # Round 4: chief judge + risk judge in parallel
+    common_input = ("【原始数据JSON】\n" + data + "\n\n" + r1_block + "\n\n" + debate +
+                    ("\n\n【红队证伪】\n" + redteam if redteam.strip() else "") +
+                    ("\n\n【个股观察 PK 结果】\n" + stock_block if stock_block.strip() else ""))
+    verdict, risk_verdict = "", ""
+    try:
+        with _cf.ThreadPoolExecutor(max_workers=2) as ex:
+            f_judge = ex.submit(_chat, cfg, [
+                {"role": "system", "content": JUDGE_PROMPT},
+                {"role": "user", "content": (common_input +
+                                             "\n\n请给出最终裁决（供主笔撰写简报使用），并逐条回应红队质疑是否成立。")},
+            ], 16000, timeout, model=_role_model(cfg, "judge"), role="主裁判")
+            f_risk = ex.submit(_chat, cfg, [
+                {"role": "system", "content": RISK_JUDGE_PROMPT},
+                {"role": "user", "content": common_input + "\n\n请给出风控复核裁决。"},
+            ], 9000, timeout, model=_role_model(cfg, "judge"), role="首席风控官")
+            try:
+                verdict = f_judge.result()
+            except Exception as exc:  # noqa: BLE001
+                print(f"[llm] role 主裁判 failed: {exc}", flush=True)
+                verdict = ""
+            try:
+                risk_verdict = f_risk.result()
+            except Exception as exc:  # noqa: BLE001
+                print(f"[llm] role 首席风控官 failed: {exc}", flush=True)
+                risk_verdict = ""
+    except Exception as exc:  # noqa: BLE001
+        print(f"[llm] round4 parallel failed: {exc}", flush=True)
+
+    # Round 4.5: final judge merges main verdict and risk verdict
+    final_verdict = verdict
+    if verdict.strip() or risk_verdict.strip():
+        try:
+            final_verdict = _chat(cfg, [
+                {"role": "system", "content": FINAL_JUDGE_PROMPT},
+                {"role": "user", "content": (
+                    common_input +
+                    "\n\n【主裁判裁决】\n" + verdict.strip() +
+                    "\n\n【首席风控官复核】\n" + risk_verdict.strip() +
+                    "\n\n请合并分歧，输出最终裁决。")},
+            ], max_tokens=15000, timeout=timeout, model=_role_model(cfg, "judge"), role="终审裁判")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[llm] role 终审裁判 failed: {exc}", flush=True)
+            final_verdict = verdict or risk_verdict
 
     # Round 5: writer
     user_content = "以下是A股板块数据、隔夜外盘、美股头部股（含上下游公司池）与近 24 小时新闻（JSON）。请按简报结构输出。\n" + data
     blocks = []
-    if verdict.strip():
-        blocks.append("【裁判裁决与汇总（主笔必须遵循，与数据冲突时以数据为准）】\n" + verdict.strip())
+    if final_verdict.strip():
+        blocks.append("【终审裁决与汇总（主笔必须遵循，与数据冲突时以数据为准）】\n" + final_verdict.strip())
+    if risk_verdict.strip():
+        blocks.append("【首席风控官强制条款（主笔必须落入 01 全局风险 与 05 风险行）】\n" + risk_verdict.strip())
     if r1_block:
         blocks.append("【第1轮分析师笔记】\n" + r1_block)
     if any(r2.values()) or any(r3.values()):
         blocks.append("【多空两轮辩论】\n" + debate)
+    if redteam.strip():
+        blocks.append("【红队证伪与修正清单（主笔必须在相关章节回应）】\n" + redteam.strip())
     if stock_block.strip():
         blocks.append("【个股观察 PK 结果（用于 05 主线与 06 低吸的'个股观察'）】\n" + stock_block.strip())
     if blocks:
         user_content += ("\n\n" + "\n\n".join(blocks) +
                          "\n\n请综合以上材料与原始数据，按系统提示的 6 个固定栏目输出最终简报 Markdown。"
                          "05 每张主线卡必须包含 数据/技术/资金/多头/空头/交锋（至少3轮，用两轮辩论的真实交锋）/裁决（含决策胶囊）/风险；"
-                         "决策胶囊（加仓/观望/减仓）与裁判结论一致；06 低吸按 逻辑/位置/观察标的/触发/失效/空间 写；05 每张主线卡要有「个股观察」一行、06 每块要有「观察标的」一行，都只能采用【个股观察 PK 结果】里选股裁判给出的名单（代码+名称+一句理由，标「观察参考，不构成买卖建议」），不得自己另编个股，没有就写「暂无」；01 写完后会由主编调用重新生成并置顶（含一句话结论/盘面与情绪分点/今日推演/全局风险）。")
+                         "决策胶囊（加仓/观望/减仓）与终审裁决一致；06 低吸按 逻辑/位置/观察标的/触发/失效/空间 写；05 每张主线卡要有「个股观察」一行、06 每块要有「观察标的」一行，都只能采用【个股观察 PK 结果】里选股裁判给出的名单（代码+名称+一句理由，标「观察参考，不构成买卖建议」），不得自己另编个股，没有就写「暂无」；01 写完后会由主编调用重新生成并置顶（含一句话结论/盘面与情绪分点/今日推演/全局风险）。")
     body = _chat(cfg, [
         {"role": "system", "content": build_system_prompt(ctx)},
         {"role": "user", "content": user_content},
     ], max_tokens=22000, timeout=timeout, model=_role_model(cfg, "writer"), role="主笔")
-    return _finalize_headline(body, ctx, cfg, data, timeout)
+
+    # Round 5.5: fact-check + minimal revision
+    try:
+        body = _factcheck_revise(body, ctx, cfg, data, final_verdict, stock_block, timeout)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[llm] factcheck failed: {exc}", flush=True)
+
+    # Round 6: headline editor regenerates 01 今日推演
+    final = _finalize_headline(body, ctx, cfg, data, timeout)
+
+    # Round 6.5: distill one durable self-improvement lesson for future runs.
+    try:
+        lesson = _distill_lesson(ctx, cfg, final, timeout)
+        if lesson:
+            ctx["retro_lesson"] = {"date": ctx.get("board_date") or ctx.get("date"), "lesson": lesson}
+    except Exception as exc:  # noqa: BLE001
+        print(f"[llm] lesson distill failed: {exc}", flush=True)
+    return final
+
+
+LESSON_PROMPT = """你是复盘教练。根据【上期预测 vs 实际】【历史胜率统计】与【本期简报的 05/06 决策】，提炼 1~3 条可复用的经验教训，写入未来简报的观察纪律。只写有数据支撑、可执行的规则（例如"加仓决策在X条件下历史胜率低→改为观望"），不要空泛表态。输出 120~220 字纯文本，分点用 "1. " 开头。"""
+
+
+def _distill_lesson(ctx: dict, cfg: dict, body: str, timeout: int) -> str:
+    retro = sanitize_context(ctx).get("retro") or {}
+    if not retro or not retro.get("evaluated"):
+        return ""
+    sections = _split_sections(body)
+    brief_tail = "\n\n".join(sections.get(k, "") for k in ("01", "05", "06"))[:5000]
+    system = LESSON_PROMPT
+    user = ("【上期预测 vs 实际 + 历史胜率】\n" + json.dumps(retro, ensure_ascii=False, separators=(",", ":"))[:6000] +
+            "\n\n【本期简报 01/05/06】\n" + brief_tail +
+            "\n\n请提炼可复用教训。")
+    try:
+        return _chat(cfg, [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ], max_tokens=1500, timeout=timeout, model=_role_model(cfg, "research"), role="复盘教训").strip()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[llm] role 复盘教训 failed: {exc}", flush=True)
+        return ""
+
+
+def _factcheck_revise(body: str, ctx: dict, cfg: dict, data: str,
+                      verdict: str, stock_block: str, timeout: int) -> str:
+    """Fact-check the drafted brief against raw data; revise minimally if issues exist."""
+    try:
+        report = _chat(cfg, [
+            {"role": "system", "content": FACTCHECK_PROMPT},
+            {"role": "user", "content": (
+                "【原始数据JSON】\n" + data +
+                "\n\n【候选个股池（05/06 只能来自这里）】\n" +
+                json.dumps({"mainline_stocks": {k: [s.get("code") for s in v] for k, v in (ctx.get("mainline_stocks") or {}).items()},
+                            "lowbuy_stocks": {k: [s.get("code") for s in v] for k, v in (ctx.get("lowbuy_stocks") or {}).items()}},
+                           ensure_ascii=False) +
+                "\n\n【终审裁决摘要】\n" + str(verdict or "")[:6000] +
+                "\n\n【个股观察PK结果】\n" + str(stock_block or "")[:5000] +
+                "\n\n【待核对简报正文】\n" + body)},
+        ], max_tokens=6000, timeout=timeout, model=_role_model(cfg, "judge"), role="事实核对")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[llm] role 事实核对 failed: {exc}", flush=True)
+        return body
+    if not report or "【通过】" in report or "无需修正" in report:
+        return body
+    if "【必须修正】" not in report and "【建议修正】" not in report:
+        return body
+    try:
+        revised = _chat(cfg, [
+            {"role": "system", "content": REVISE_PROMPT},
+            {"role": "user", "content": (
+                "【原始数据JSON（核对基准）】\n" + data +
+                "\n\n【事实核对清单】\n" + report +
+                "\n\n【待修订简报正文】\n" + body)},
+        ], max_tokens=24000, timeout=timeout, model=_role_model(cfg, "writer"), role="修订")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[llm] role 修订 failed: {exc}", flush=True)
+        return body
+    m = re.search(r"^#\s+.*$", revised or "", flags=re.M)
+    if not m or "## 0" not in revised:
+        return body
+    return revised.strip()
 
 
 HEADLINE_PROMPT = """你是A股简报主编。通读了整份简报（02昨日A股与外盘、03重要大事含政策、04事件前瞻、05主线博弈、06低吸布局）之后，最后才写 01 今日推演。只输出这一节，不要重复其他栏目。原「今日定调」大段结论与推演等价，不要再写整段定调，直接按下面分点写：
@@ -1070,7 +1411,7 @@ HEADLINE_PROMPT = """你是A股简报主编。通读了整份简报（02昨日A�
 - 乐观情景（约Y%）：什么条件下转强 + 对应方向
 - 悲观情景（约Z%）：什么条件下转弱 + 对应方向
 - 主线判定：延续/高开兑现/低开修复/高低切——条件……
-- 上期跟踪：兑现/未兑现/需修正+原因；无则"首期，无对照"
+- 上期跟踪：必须依据【上期复盘核对】的真实次日涨跌写"兑现/未兑现/需修正+原因"；若核对显示无历史预测，才写"首期，无对照"
 **全局风险**（每条一行，用 "- " 开头，2~3条全市场级风险，每条带阈值和观察时点）
 要求：必须综合全篇（昨日A股与资金、外盘与美股链条、重要大事与政策、事件前瞻、主线与低吸），不能只复述某一条；与 05/06 的判断一致；禁止空话，禁止英文指标名；重点词用 **加粗**，不要整句加粗。
 注意：一句话结论写"大盘情况 + 核心板块"，不要出现 3600 点之类的指数数字；盘面与情绪不要复述指数点位。"""
@@ -1091,11 +1432,14 @@ def _finalize_headline(body: str, ctx: dict, cfg: dict, data: str, timeout: int)
     if not rest:
         return body
     try:
+        retro = sanitize_context(ctx).get("retro") or {}
+        retro_txt = json.dumps(retro, ensure_ascii=False, separators=(",", ":"))[:6000] if retro else "无"
         call = _chat(cfg, [
             {"role": "system", "content": HEADLINE_PROMPT},
             {"role": "user", "content": (
                 "以下是已写好的简报正文（02~06）和原始关键数据。请回看全部内容，最后提炼 01 今日定调。\n\n"
-                "【简报正文】\n" + rest + "\n\n【原始数据摘要】\n" + data[:12000])},
+                "【上期复盘核对（系统用真实行情计算，必须写入 上期跟踪，结论与此一致）】\n" + retro_txt +
+                "\n\n【简报正文】\n" + rest + "\n\n【原始数据摘要】\n" + data[:12000])},
         ], max_tokens=6000, timeout=timeout, model=_role_model(cfg, "writer"), role="主编定调").strip()
     except Exception:  # noqa: BLE001
         call = ""

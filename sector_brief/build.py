@@ -8,6 +8,7 @@ from pathlib import Path
 
 import config
 import llm
+import retro
 import sources
 import tech
 
@@ -669,6 +670,17 @@ def build(options: dict | None = None) -> dict:
     # 晚上提前生成（>18:00）视为明早盘前，日期用次日
     if session == "premarket" and brief_time.hour >= 18:
         title_date = (brief_time + timedelta(days=1)).strftime("%Y-%m-%d")
+
+    # Retrospective engine: score earlier briefs against this closed session and feed
+    # the results + historical hit rates + lessons into the analyst prompts. Only
+    # full-day snapshots are scored; midday/intraday data is half-day and would
+    # corrupt the evaluation.
+    retro_ctx: dict = {}
+    try:
+        allow_eval = session not in ("midday", "intraday")
+        retro_ctx = retro.build_retro(DATA, snapshot_date, today, history, evaluate=allow_eval)
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"retro: {exc}")
     context = {
         "date": title_date,
         "session": session,
@@ -698,6 +710,7 @@ def build(options: dict | None = None) -> dict:
         "stock_techs": stock_techs,
         "global_markets": global_markets,
         "prev_brief": load_prev_brief(title_date, session),
+        "retro": retro_ctx,
         "errors": errors,
         "history_days": len(history),
     }
@@ -726,6 +739,19 @@ def build(options: dict | None = None) -> dict:
     body = body.replace("__SENT_利好__", "**利好**").replace("__SENT_利空__", "**利空**")
     report = body + "\n"
     save_prev_brief(title_date, body, session)
+    # Archive structured calls so the next closed session can score them against reality.
+    if llm_used:
+        try:
+            retro.save_prediction(DATA, title_date, session, snapshot_date, body, context)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"retro save: {exc}")
+    # Persist the distilled lesson so future runs inherit the self-improvement memo.
+    lesson = (context.get("retro_lesson") or {}).get("lesson") if isinstance(context.get("retro_lesson"), dict) else ""
+    if lesson:
+        try:
+            retro.save_lesson(DATA, snapshot_date, lesson)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"retro lesson: {exc}")
     if errors:
         # Keep only short labels in the report: raw URLs / curl lines would turn into stray links.
         labels = []

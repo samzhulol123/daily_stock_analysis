@@ -968,25 +968,43 @@ BOARD_ETF = [
 ]
 
 
+def _tencent_kline_bars(code: str, days: int = 60) -> list[dict]:
+    """Daily bars for an A-share/ETF from Tencent, tolerating WAF on the qfq endpoint.
+
+    web.ifzq.gtimg.cn fqkline sometimes returns an HTML WAF challenge (to curl from
+    some hosts), so fall back to the unadjusted kline endpoint which answers JSON.
+    """
+    urls = [
+        f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={code},day,,,{days},qfq",
+        f"https://web.ifzq.gtimg.cn/appstock/app/kline/kline?param={code},day,,,{days}",
+    ]
+    for url in urls:
+        try:
+            raw = http(url, timeout=15)
+            if not raw.lstrip().startswith(b"{"):
+                continue
+            data = json.loads(raw.decode("utf-8", "replace"))
+            k = (data.get("data") or {}).get(code) or {}
+            rows = k.get("qfqday") or k.get("day") or []
+            out = []
+            for r in rows:
+                if len(r) < 6:
+                    continue
+                try:
+                    out.append({"date": r[0], "open": float(r[1]), "close": float(r[2]),
+                                "high": float(r[3]), "low": float(r[4]), "volume": float(r[5])})
+                except (TypeError, ValueError):
+                    continue
+            if out:
+                return out
+        except Exception:  # noqa: BLE001
+            continue
+    return []
+
+
 def _etf_kline(code: str, days: int = 60) -> list[dict]:
-    """Daily bars for an ETF from Tencent (qfq)."""
-    try:
-        raw = http(f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={code},day,,,{days},qfq", timeout=15)
-        data = json.loads(raw.decode("utf-8", "replace"))
-        k = (data.get("data") or {}).get(code) or {}
-        rows = k.get("qfqday") or k.get("day") or []
-        out = []
-        for r in rows:
-            if len(r) < 6:
-                continue
-            try:
-                out.append({"date": r[0], "open": float(r[1]), "close": float(r[2]),
-                            "high": float(r[3]), "low": float(r[4]), "volume": float(r[5])})
-            except (TypeError, ValueError):
-                continue
-        return out
-    except Exception:  # noqa: BLE001
-        return []
+    """Daily bars for an ETF from Tencent (qfq, falling back to raw)."""
+    return _tencent_kline_bars(code, days)
 
 
 def _etf_indicators(rows: list[dict]) -> dict:
@@ -1033,19 +1051,7 @@ def fetch_stock_technicals(codes: list[str], days: int = 40) -> dict[str, dict]:
         if not code.startswith(("sh", "sz", "bj")):
             code = ("sh" if code.startswith("6") else "sz" if code.startswith(("0", "3")) else "bj") + code
         try:
-            raw = http(f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={code},day,,,{days},qfq", timeout=12)
-            data = json.loads(raw.decode("utf-8", "replace"))
-            k = (data.get("data") or {}).get(code) or {}
-            rows = k.get("qfqday") or k.get("day") or []
-            bars = []
-            for r in rows:
-                if len(r) < 6:
-                    continue
-                try:
-                    bars.append({"date": r[0], "open": float(r[1]), "close": float(r[2]),
-                                 "high": float(r[3]), "low": float(r[4]), "volume": float(r[5])})
-                except (TypeError, ValueError):
-                    continue
+            bars = _tencent_kline_bars(code, days)
             if len(bars) < 21:
                 continue
             closes = [b["close"] for b in bars]

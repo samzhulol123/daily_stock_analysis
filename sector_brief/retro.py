@@ -1,0 +1,404 @@
+"""Prediction archive + next-session retrospective evaluation.
+
+Every brief stores its structured calls (mainline boards + decisions, low-buy ETFs,
+observation stocks, one-liner). On a later run, once a newer trading session has
+closed, those calls are scored against the actual board moves / ETF & stock returns,
+saved to retro_log.json, and fed back into the next brief as an anti-bias memo.
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import sources
+
+PREDICTIONS_FILE = "predictions.json"
+RETRO_LOG_FILE = "retro_log.json"
+RETRO_NOTES_FILE = "retro_notes.json"
+MAX_RECORDS = 120
+
+
+def _load(data_dir: Path, name: str, default):
+    path = Path(data_dir) / name
+    if not path.exists():
+        return default
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return default
+
+
+def _save(data_dir: Path, name: str, payload) -> None:
+    path = Path(data_dir) / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _norm_code(code: str) -> str:
+    c = str(code).strip().lower()
+    if c.startswith(("sh", "sz", "bj")):
+        return c
+    if not re.fullmatch(r"\d{6}", c):
+        return ""
+    return ("sh" if c.startswith("6") else "sz" if c.startswith(("0", "3")) else "bj") + c
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"\*\*|__", "", str(text or "")).strip()
+
+
+def _split_sections(body: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    parts = re.split(r"(?m)^(?=##\s)", body or "")
+    for part in parts:
+        m = re.match(r"^##\s*(\d{1,2})", part)
+        if m:
+            out[m.group(1)] = part
+    return out
+
+
+def _parse_mainline(section: str) -> list[dict]:
+    rows = []
+    for line in (section or "").splitlines():
+        if not line.startswith("###"):
+            continue
+        head = _plain(line[3:])
+        m = re.match(r"^([^（(]+?)\s*[（(](.*)[）)]\s*$", head)
+        name = (m.group(1) if m else head).strip()
+        meta = m.group(2) if m else ""
+        if not name or name in ("弱侧对照",):
+            continue
+        decision = ""
+        dm = re.search(r"决策\s*[:：]\s*([^｜|（(]+)", meta)
+        if dm:
+            decision = dm.group(1).strip()
+            # normalise e.g. "加仓（仅回踩20日线）" -> still bucket as 加仓/观望/减仓
+        state = ""
+        sm = re.search(r"状态\s*[:：]\s*([^｜|（(]+)", meta)
+        if sm:
+            state = sm.group(1).strip()
+        rows.append({"board": name, "decision": decision, "state": state})
+    return rows
+
+
+def _parse_lowbuy(section: str) -> list[dict]:
+    rows = []
+    for line in (section or "").splitlines():
+        if not line.startswith("###"):
+            continue
+        head = _plain(line[3:])
+        m = re.match(r"^([^（(]+?)\s*[（(](.*)[）)]\s*$", head)
+        name = (m.group(1) if m else head).strip()
+        meta = m.group(2) if m else ""
+        if not name:
+            continue
+        etf = ""
+        em = re.search(r"(?:sh|sz|bj)\d{6}", meta, flags=re.I)
+        if em:
+            etf = em.group(0).lower()
+        rows.append({"board": name, "etf": etf, "lb_type": meta.split("｜")[0].replace("类型：", "").replace("类型:", "").strip()})
+    return rows
+
+
+_STOCK_RE = re.compile(r"(?<!\d)(\d{6})\s*([\u4e00-\u9fffA-Za-z*]{1,10})")
+_STOCK_RE2 = re.compile(r"([\u4e00-\u9fffA-Za-z]{2,10})\s*[（(]\s*(\d{6})")
+
+
+def _parse_stocks(body: str) -> list[dict]:
+    """Extract code+name pairs from 个股观察 / 观察标的 lines only."""
+    out: list[dict] = []
+    seen = set()
+    for line in (body or "").splitlines():
+        if "个股观察" not in line and "观察标的" not in line:
+            continue
+        clean = _plain(line)
+        pairs = [(code, name) for code, name in _STOCK_RE.findall(clean)]
+        pairs += [(code, name) for name, code in _STOCK_RE2.findall(clean)]
+        for code, name in pairs:
+            if code in seen:
+                continue
+            # skip year-like / pure numeric false positives
+            if not code.startswith(("00", "30", "60", "68", "83", "43", "87", "92")):
+                continue
+            seen.add(code)
+            out.append({"code": code, "name": name.rstrip("，。、")})
+    return out
+
+
+def _parse_one_liner(body: str) -> str:
+    m = re.search(r"(?m)^\**\s*一句话结论\s*\**\s*[:：]\s*(.+)$", body or "")
+    if not m:
+        m = re.search(r"(?m)^##\s*01[^\n]*\n+(.+?)(?:\n##|\Z)", body or "", flags=re.S)
+        if m:
+            return _plain(m.group(1).splitlines()[0])[:120]
+        return ""
+    return _plain(m.group(1))[:120]
+
+
+def _parse_scenarios(body: str) -> list[str]:
+    out = []
+    for line in (body or "").splitlines():
+        s = _plain(line).lstrip("- ").strip()
+        if s.startswith(("基准情景", "乐观情景", "悲观情景", "主线判定", "上期跟踪")):
+            out.append(s[:180])
+    return out[:5]
+
+
+def save_prediction(data_dir: Path, title_date: str, session: str, board_date: str,
+                    body: str, ctx: dict) -> None:
+    """Parse and store one brief's calls. Deduplicated by (board_date, session)."""
+    sections = _split_sections(body)
+    mainline = _parse_mainline(sections.get("05", ""))
+    lowbuy = _parse_lowbuy(sections.get("06", ""))
+    etfs = ctx.get("lowbuy_etfs") or {}
+    techs = ctx.get("stock_techs") or {}
+    for row in lowbuy:
+        info = etfs.get(row["board"]) or {}
+        if not row.get("etf") and info.get("code"):
+            row["etf"] = str(info.get("code")).lower()
+        row["base_close"] = info.get("close")
+        row["ma20"] = info.get("ma20")
+        row["high20"] = info.get("high20")
+    stocks = _parse_stocks(body)
+    for s in stocks:
+        info = techs.get(s["code"]) or {}
+        s["base_close"] = info.get("close")
+        s["ma20"] = info.get("ma20")
+        s["high20"] = info.get("high20")
+    record = {
+        "id": f"{board_date}#{session}",
+        "date": title_date,
+        "session": session,
+        "board_date": board_date,
+        "generated": ctx.get("brief_time") or ctx.get("generated"),
+        "one_liner": _parse_one_liner(body),
+        "mainline": mainline,
+        "lowbuy": lowbuy,
+        "stocks": stocks,
+        "scenarios": _parse_scenarios(body),
+    }
+    preds = _load(data_dir, PREDICTIONS_FILE, [])
+    preds = [p for p in preds if p.get("id") != record["id"]]
+    preds.append(record)
+    preds.sort(key=lambda p: (str(p.get("board_date") or ""), str(p.get("session") or "")))
+    _save(data_dir, PREDICTIONS_FILE, preds[-MAX_RECORDS:])
+
+
+def _kline_pct(code: str, eval_date: str) -> dict | None:
+    """Return the eval_date bar pct/close/low/high for an ETF or stock via Tencent kline."""
+    pref = _norm_code(code)
+    if not pref:
+        return None
+    try:
+        bars = sources._etf_kline(pref, days=60)
+    except Exception:  # noqa: BLE001
+        return None
+    if len(bars) < 2:
+        return None
+    for i in range(len(bars) - 1, 0, -1):
+        if str(bars[i].get("date")) == eval_date:
+            prev = bars[i - 1]["close"]
+            cur = bars[i]
+            return {
+                "pct": round((cur["close"] / prev - 1) * 100, 2) if prev else None,
+                "close": round(cur["close"], 3),
+                "low": round(cur.get("low", cur["close"]), 3),
+                "high": round(cur.get("high", cur["close"]), 3),
+            }
+    return None
+
+
+def _benchmark(snapshot: dict) -> dict:
+    out = {}
+    for idx in snapshot.get("indices") or []:
+        if idx.get("name") in ("上证指数", "深证成指", "创业板指") and idx.get("pct") is not None:
+            out[idx["name"]] = round(float(idx["pct"]), 2)
+    return out
+
+
+def evaluate_pending(data_dir: Path, snapshot_date: str, today: dict, history: list[dict],
+                     evaluate: bool = True) -> list[dict]:
+    """Score any un-evaluated predictions against the earliest closed session after them."""
+    if not evaluate:
+        return []
+    preds = _load(data_dir, PREDICTIONS_FILE, [])
+    log = _load(data_dir, RETRO_LOG_FILE, [])
+    done = {r.get("id") for r in log if r.get("id")}
+    snaps: list[dict] = [h for h in history if h.get("date")] + [today]
+    snaps = [s for s in snaps if s.get("date")]
+    new_records = []
+    for pred in preds:
+        pid = pred.get("id")
+        pdate = str(pred.get("board_date") or "")
+        if not pid or pid in done or not pdate or pdate >= snapshot_date:
+            continue
+        later = sorted((s for s in snaps if str(s.get("date")) > pdate), key=lambda s: str(s.get("date")))
+        if not later:
+            continue
+        snap = later[0]
+        eval_date = str(snap.get("date"))
+        if eval_date > snapshot_date:
+            continue
+        board_map = {}
+        for r in (snap.get("industries") or []) + (snap.get("concepts") or []):
+            if r.get("name"):
+                board_map[r["name"]] = r
+        ml_out = []
+        for m in pred.get("mainline") or []:
+            row = board_map.get(m.get("board"))
+            ml_out.append({
+                "board": m.get("board"), "decision": m.get("decision"),
+                "pct": round(float(row.get("pct")), 2) if row and row.get("pct") is not None else None,
+                "main": round(float(row.get("main")), 2) if row and row.get("main") is not None else None,
+            })
+        lb_out = []
+        for lb in pred.get("lowbuy") or []:
+            row = board_map.get(lb.get("board"))
+            etf_px = _kline_pct(lb.get("etf"), eval_date) if lb.get("etf") else None
+            lb_out.append({
+                "board": lb.get("board"), "etf": lb.get("etf"),
+                "board_pct": round(float(row.get("pct")), 2) if row and row.get("pct") is not None else None,
+                "etf_pct": etf_px.get("pct") if etf_px else None,
+                "etf_close": etf_px.get("close") if etf_px else None,
+                "below_ma20": (etf_px["close"] < lb.get("ma20")) if etf_px and lb.get("ma20") else None,
+            })
+        st_out = []
+        for s in pred.get("stocks") or []:
+            px = _kline_pct(s.get("code"), eval_date)
+            st_out.append({
+                "code": s.get("code"), "name": s.get("name"),
+                "pct": px.get("pct") if px else None,
+                "close": px.get("close") if px else None,
+            })
+        rec = {
+            "id": pid,
+            "date": pred.get("date"),
+            "session": pred.get("session"),
+            "board_date": pdate,
+            "eval_date": eval_date,
+            "gap_days": len(later) - 1,
+            "one_liner": pred.get("one_liner"),
+            "mainline": ml_out,
+            "lowbuy": lb_out,
+            "stocks": st_out,
+            "benchmark": _benchmark(snap),
+        }
+        log.append(rec)
+        new_records.append(rec)
+    if new_records:
+        log.sort(key=lambda r: (str(r.get("eval_date") or ""), str(r.get("id") or "")))
+        _save(data_dir, RETRO_LOG_FILE, log[-MAX_RECORDS:])
+    return new_records
+
+
+def _bucket_decision(decision: str) -> str:
+    d = str(decision or "")
+    if "减仓" in d:
+        return "减仓"
+    if "加仓" in d:
+        return "加仓"
+    if "观望" in d:
+        return "观望"
+    return "其他"
+
+
+def compute_stats(log: list[dict], window: int = 24) -> dict:
+    recent = log[-window:]
+    dec: dict[str, dict] = {}
+    lb_pcts, st_pcts, rels = [], [], []
+    for rec in recent:
+        bench = rec.get("benchmark") or {}
+        b = bench.get("创业板指")
+        if b is None:
+            b = bench.get("上证指数")
+        for m in rec.get("mainline") or []:
+            pct = m.get("pct")
+            if pct is None:
+                continue
+            k = _bucket_decision(m.get("decision"))
+            item = dec.setdefault(k, {"n": 0, "wins": 0, "sum": 0.0})
+            item["n"] += 1
+            item["sum"] += pct
+            # hit: 加仓 wants pct>0; 减仓 wants pct<0; 观望 is a hit when it does not run away (pct<=1)
+            if k == "加仓" and pct > 0:
+                item["wins"] += 1
+            elif k == "减仓" and pct < 0:
+                item["wins"] += 1
+            elif k == "观望" and pct <= 1:
+                item["wins"] += 1
+        for lb in rec.get("lowbuy") or []:
+            pct = lb.get("etf_pct") if lb.get("etf_pct") is not None else lb.get("board_pct")
+            if pct is not None:
+                lb_pcts.append(pct)
+        for s in rec.get("stocks") or []:
+            pct = s.get("pct")
+            if pct is not None:
+                st_pcts.append(pct)
+                if b is not None:
+                    rels.append(pct - b)
+    dec_out = {}
+    for k, v in dec.items():
+        dec_out[k] = {
+            "n": v["n"],
+            "hit_rate": round(v["wins"] / v["n"] * 100, 1) if v["n"] else None,
+            "avg_pct": round(v["sum"] / v["n"], 2) if v["n"] else None,
+        }
+
+    def agg(vals: list[float]) -> dict | None:
+        if not vals:
+            return None
+        return {
+            "n": len(vals),
+            "win_rate": round(sum(1 for x in vals if x > 0) / len(vals) * 100, 1),
+            "avg_pct": round(sum(vals) / len(vals), 2),
+        }
+
+    return {
+        "records": len(log),
+        "recent_records": len(recent),
+        "mainline_by_decision": dec_out,
+        "lowbuy_next_day": agg(lb_pcts),
+        "stock_pick_next_day": agg(st_pcts),
+        "stock_excess_vs_index": agg(rels),
+    }
+
+
+def load_notes(data_dir: Path) -> list[dict]:
+    return _load(data_dir, RETRO_NOTES_FILE, [])
+
+
+def save_lesson(data_dir: Path, eval_date: str, lesson: str) -> None:
+    text = str(lesson or "").strip()
+    if not text:
+        return
+    notes = load_notes(data_dir)
+    notes = [n for n in notes if n.get("date") != eval_date]
+    notes.append({"date": eval_date, "lesson": text[:2500]})
+    notes.sort(key=lambda n: str(n.get("date") or ""))
+    _save(data_dir, RETRO_NOTES_FILE, notes[-12:])
+
+
+def build_retro(data_dir: Path, snapshot_date: str, today: dict, history: list[dict],
+                evaluate: bool = True) -> dict:
+    """Evaluate pending predictions and return the compact context block for the LLM."""
+    new_records = evaluate_pending(data_dir, snapshot_date, today, history, evaluate=evaluate)
+    log = _load(data_dir, RETRO_LOG_FILE, [])
+    notes = load_notes(data_dir)
+    # Keep the 3 most recent eval dates so the analyst sees concrete hits/misses.
+    by_date: dict[str, list[dict]] = {}
+    for rec in log:
+        by_date.setdefault(str(rec.get("eval_date") or ""), []).append(rec)
+    recent_dates = sorted(by_date.keys(), reverse=True)[:3]
+    evaluated = []
+    for d in reversed(recent_dates):
+        evaluated.extend(by_date[d])
+    out = {
+        "evaluated": evaluated[-6:],
+        "stats": compute_stats(log),
+        "lessons": [{"date": n.get("date"), "lesson": n.get("lesson")} for n in notes[-2:]],
+        "new_evaluations": len(new_records),
+    }
+    if not log:
+        out["note"] = "暂无历史预测可对照：系统从现在开始自动记录每期判断，下一次运行起产生对照。"
+    return out
