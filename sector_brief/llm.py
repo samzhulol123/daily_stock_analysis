@@ -176,6 +176,7 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 - 空头：最强看空论点（带数字）
 - 交锋：至少3轮交手——①现状之争 ②反驳与再反驳 ③胜负手（一个可观察变量+裁判标准）；最后点明谁的证据更硬
 - 裁决：偏多/偏空/均衡 + 一句依据 + 决策（加仓/观望/减仓）+ 证伪条件（时间点+阈值）
+- 个股观察：从【个股观察 PK 结果】里为本板块挑 1~2 只最值得跟踪的票，写"代码 名称（今日+/-X%，量比X，理由一句话）"，标注「观察参考，不构成买卖建议」；没有合适票写「暂无」，不要硬凑
 - 风险（右侧风险）：现在就追高会怎么亏——兑现条件、承接位、失效阈值、最晚离场观察时点（如10:00/14:30）；至少一条卡写"高位股补跌/指数护盘个股失血"这类反向风险。**必须结合日历事件**：写出未来 1~2 天哪些宏观数据/美股财报/政策可能触发或放大回撤（如"今晚美国初请失业金超预期→美债上行→半导体高开回落"），并给出具体数值触发条件；若数据里没有事件，写"未来两日无重大事件，风险主要来自盘面"
 ## 06 低吸布局（左侧）
 先给结论：今天有没有"位置合适、逻辑未破、等触发"的方向；宁缺毋滥，没有就写"当前没有满足条件的低吸方向"并说明原因（如全市场退潮、强侧太拥挤），不硬凑。
@@ -186,12 +187,12 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 - 价格写两到三位小数（ETF 净值价，如 0.83），支撑/压力用 ETF 的 5日线、20日线、60日线、布林上下轨、20日低/高点这些真实价位；
 - 若该板块没有匹配 ETF，就用"ETF 回踩20日线不破 / 放量站上20日线"这类可看均线的条件，或直接写"暂无匹配ETF，省略价位"。
 1~2个板块，板块名加粗，写法要求**像说人话**、不要堆指标名与英文，一个板块最多点2个技术数字。
-- 每个板块可以点出1~2只**板块内代表个股/观察标的**：优先从 `lowbuy_stocks`（按板块名索引的成分股）或该板块领涨股里选，写明"观察名单，不构成买卖建议"；个股只在 06 出现，其他栏目仍不点名。
+- 每个板块可以点出1~2只**板块内代表个股/观察标的**：优先采用【个股观察 PK 结果】与 `lowbuy_stocks`，写明「观察参考，不构成买卖建议」；个股只在 05 主线卡的「个股观察」与 06 低吸的「观察标的」出现，其他栏目仍不点名。
 格式：
 ### **板块名**（类型：回踩承接/超跌修复/突破回踩｜ETF：代码 名称）
 - 逻辑：一句话说清为什么现在值得等（中期驱动+当前分歧，带1个数字）
 - 位置：ETF 现价 X.XX 元，在 20日线 X.XX 上方/下方，离 20日高点还回撤 X%，量比 X；一句话说完
-- 观察标的：1~2只该板块代表股（代码+名称+一句为什么是它），无则"暂无"
+- 观察标的：采用【个股观察 PK 结果】里选股裁判给该板块的 1~2 只（代码+名称+今日涨跌+一句为什么是它+观察/失效条件），无则「暂无」；标注「观察参考，不构成买卖建议」
 - 触发：用 ETF 价位写，如"ETF 回踩 20日线 X.XX 不破且主力净流出收窄至 X 亿以内""ETF 放量站上 X.XX"（带时间点+数值）
 - 失效：跌破 ETF 20日线 X.XX 或 20日低点 X.XX，或主力连续流出（带阈值）
 - 空间：上看到 ETF 压力位 X.XX（约 +X%）、下看支撑 X.XX（约 -X%），给出大致比例（风险收益比）
@@ -523,6 +524,8 @@ def sanitize_context(ctx: dict) -> dict:
         "lowbuy_candidates": _lowbuy_candidates(industries + focus + (ctx.get("consumer_boards") or [])),
         "lowbuy_stocks": ctx.get("lowbuy_stocks") or {},
         "lowbuy_etfs": ctx.get("lowbuy_etfs") or {},
+        "mainline_stocks": ctx.get("mainline_stocks") or {},
+        "stock_techs": ctx.get("stock_techs") or {},
         "leader_concentration": _leader_concentration(industries, focus),
         "news": _clean_news(ctx.get("news") or [], industries, focus),
         "major_events": _major_events(ctx.get("news") or [], industries + focus),
@@ -783,6 +786,39 @@ BEAR_R2_PROMPT = """你是A股空头/风控分析师（第3轮·反驳）。你�
 你的任务：对每个板块逐条反驳多头的回应（质疑资金对倒、单日脉冲、已计价、空间不足）；指出多头最关键的弱点或不可证伪的假设；更新你的风险判断与最关键的失效阈值。
 输出纯文本要点，每个板块 3~5 句，500~800字。"""
 
+STOCK_PICK_RULES = """选股硬规则（所有选股角色必须遵守）：
+- 候选池只来自数据里的 `mainline_stocks`（主线板块成分股）与 `lowbuy_stocks`（低吸板块成分股），每个板块最多 12 只，含 code/name/pct/turnover/volume_ratio/amount/float_mv；`stock_techs` 提供这些票的现价、5/20日线、5日涨幅、20日高/低、回撤、量比。
+- 只能从候选池里选，不得凭记忆编造池外股票；每个板块推荐 1~2 只，宁缺毋滥。
+- 选股标准（按重要性）：①不追已连续涨停/5日涨幅>25%的（只做回踩或刚启动）；②有资金/量能确认：今日放量或量比>1，且属于资金回流/主线强分支；③技术位在20日线上方或刚站上，距离压力位还有空间；④市值适中（流通市值约 30~800 亿优先，避免超大盘和中微小盘）；⑤有逻辑映射（政策/美股龙头/板块主分支）。
+- 每只票必须写：代码 名称｜今日涨跌｜量比/换手｜现价相对20日线｜5日涨幅｜推荐理由（1句，含数字）｜风险点（1句）｜建议观察区间（用现价±%或均线）。
+- 全部是"观察参考，不构成买卖建议"；不做仓位/买卖指令，只给观察名单与理由。
+"""
+
+STOCK_TREND_PROMPT = """你是趋势/技术派选股分析师（第1轮·并行提名）。只从技术形态和量价角度，为给定的 2~3 个强势主线板块与 1~2 个低吸板块各挑出 1~2 只最值得跟踪的个股。
+""" + STOCK_PICK_RULES + """
+重点看：站上20日线、刚放量启动/回踩不破20日线、20日回撤不深、距压力位有空间；避开已经5日涨幅过大和连续涨停的。输出纯文本要点。"""
+
+STOCK_FLOW_PROMPT = """你是资金/催化派选股分析师（第1轮·并行提名）。只从主力资金回流、板块强分支、催化（政策/美股龙头/事件）角度，为给定的强势主线与低吸板块各挑出 1~2 只最值得跟踪的个股。
+""" + STOCK_PICK_RULES + """
+重点看：哪只票是板块内量比/成交额居前的承接票、哪只映射最直接的催化（如美股龙头映射、政策直接受益）、是否资金反转首日刚启动。输出纯文本要点。"""
+
+STOCK_VALUE_PROMPT = """你是稳健/风控派选股分析师（第1轮·并行提名）。从"风险收益比"与"容错"角度，为给定的强势主线与低吸板块各挑出 1~2 只最稳妥的跟踪票。
+""" + STOCK_PICK_RULES + """
+重点看：不追高（5日涨幅不过热）、流通市值适中、技术位离支撑近/离压力远、回撤可控；明确写出每只票的失效条件（跌破哪里）。输出纯文本要点。"""
+
+STOCK_PK_PROMPT = """你是选股多空对决主持人（第2轮·PK质询）。你会看到三位选股分析师（趋势派/资金派/稳健派）的提名，请逐板块列出所有被提名的候选，指出：
+- 同一板块里谁最硬、谁被高估（拥挤/涨幅过大/无基本面映射）；对每位提名者提出最强的一条质疑（带数字）
+- 三个风格分歧最大的是哪只，分歧点是什么
+输出纯文本要点（不写完整简报），供选股裁判裁决。"""
+
+STOCK_JUDGE_PROMPT = """你是选股裁判（第3轮·优中选优）。综合三位分析师提名与 PK 质询，逐板块给出最终 1~2 只"最适合现在跟踪"的票（主线右侧、低吸左侧分别给）。
+要求：
+- 每只：代码 名称｜今日涨跌｜现价与20日线关系｜量比/换手｜入选理由（1句带数字）｜风险点｜观察/失效条件（用价位或均线写）｜风格标注（趋势/资金/稳健）
+- 明确说明为什么淘汰其他被提名者（1句/个）；宁缺毋滥，没合适的写"暂无"
+- 只从候选池选，不得编造；标明"观察参考，不构成买卖建议"
+输出纯文本要点，供主笔写入 05 和 06 的"个股观察"小节。"""
+
+
 JUDGE_PROMPT = """你是首席策略官/裁判（第4轮·汇总裁决）。阅读第1轮三份笔记（消息面/技术面/美股链条）以及多头/空头两轮辩论，做最终裁决。只输出裁决内容（供主笔写 02~06 与 01 使用），不要写完整简报。
 
 严格按下面模板输出（纯文本，900~1300字）：
@@ -870,6 +906,51 @@ def _exchange_memo(ctx: dict, cfg: dict, prompt: str, own: str, other: str, labe
         return ""
 
 
+def _stock_pick_pk(ctx: dict, cfg: dict, data: str, r1_block: str, timeout: int) -> str:
+    """Parallel stock-pick PK: 3 style analysts nominate -> debate -> judge picks."""
+    import concurrent.futures as _cf
+    roles = [("趋势派", STOCK_TREND_PROMPT), ("资金派", STOCK_FLOW_PROMPT), ("稳健派", STOCK_VALUE_PROMPT)]
+    notes: dict[str, str] = {}
+    user = ("【原始数据JSON（含 mainline_stocks / lowbuy_stocks / stock_techs 候选池）】\n" + data +
+            "\n\n【第1轮分析师笔记】\n" + r1_block +
+            "\n\n请从候选池中为强势主线板块与低吸板块各提名 1~2 只最值得跟踪的个股，写明代码/名称/理由/风险。")
+    try:
+        with _cf.ThreadPoolExecutor(max_workers=len(roles)) as ex:
+            futs = {}
+            for label, prompt in roles:
+                futs[ex.submit(_chat, cfg, [
+                    {"role": "system", "content": _with_rules(prompt)},
+                    {"role": "user", "content": user},
+                ], 9000, timeout, model=_role_model(cfg, "debate"), role=f"选股-{label}")] = label
+            for fut in _cf.as_completed(futs):
+                label = futs[fut]
+                try:
+                    notes[label] = fut.result()
+                except Exception:  # noqa: BLE001
+                    notes[label] = ""
+    except Exception:  # noqa: BLE001
+        notes = {}
+    if not any(notes.values()):
+        return ""
+    nom_block = "\n\n".join(f"【{k}提名】\n{v}" for k, v in notes.items() if v)
+    try:
+        pk = _chat(cfg, [
+            {"role": "system", "content": _with_rules(STOCK_PK_PROMPT)},
+            {"role": "user", "content": "【候选池数据】\n" + data + "\n\n" + nom_block + "\n\n请逐板块做 PK 质询。"},
+        ], 8000, timeout, model=_role_model(cfg, "debate"), role="选股-PK")
+    except Exception:  # noqa: BLE001
+        pk = ""
+    try:
+        pick = _chat(cfg, [
+            {"role": "system", "content": _with_rules(STOCK_JUDGE_PROMPT)},
+            {"role": "user", "content": ("【候选池数据】\n" + data + "\n\n" + nom_block +
+                                         "\n\n【PK质询】\n" + pk + "\n\n请给最终每板块 1~2 只。")},
+        ], 9000, timeout, model=_role_model(cfg, "judge"), role="选股-裁判")
+    except Exception:  # noqa: BLE001
+        pick = ""
+    return (f"【三派提名】\n{nom_block}\n\n【PK质询】\n{pk}\n\n【选股裁判最终名单】\n{pick}").strip()
+
+
 def call_llm(ctx: dict, cfg: dict, timeout: int = 180) -> str:
     """Multi-round parallel pipeline:
 
@@ -933,6 +1014,13 @@ def call_llm(ctx: dict, cfg: dict, timeout: int = 180) -> str:
     debate = (f"【多头第1轮】\n{r2.get('多头立论', '')}\n\n【空头第1轮】\n{r2.get('空头立论', '')}\n\n"
               f"【多头第2轮反驳】\n{r3.get('多头反驳', '')}\n\n【空头第2轮反驳】\n{r3.get('空头反驳', '')}")
 
+    # Round 3.5: stock-pick PK (parallel nominations -> PK -> judge)
+    stock_block = ""
+    try:
+        stock_block = _stock_pick_pk(ctx, cfg, data, r1_block, timeout)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[llm] stock pick pk failed: {exc}", flush=True)
+
     # Round 4: judge
     try:
         verdict = _chat(cfg, [
@@ -954,11 +1042,13 @@ def call_llm(ctx: dict, cfg: dict, timeout: int = 180) -> str:
         blocks.append("【第1轮分析师笔记】\n" + r1_block)
     if any(r2.values()) or any(r3.values()):
         blocks.append("【多空两轮辩论】\n" + debate)
+    if stock_block.strip():
+        blocks.append("【个股观察 PK 结果（用于 05 主线与 06 低吸的'个股观察'）】\n" + stock_block.strip())
     if blocks:
         user_content += ("\n\n" + "\n\n".join(blocks) +
                          "\n\n请综合以上材料与原始数据，按系统提示的 6 个固定栏目输出最终简报 Markdown。"
                          "05 每张主线卡必须包含 数据/技术/资金/多头/空头/交锋（至少3轮，用两轮辩论的真实交锋）/裁决（含决策胶囊）/风险；"
-                         "决策胶囊（加仓/观望/减仓）与裁判结论一致；06 低吸按 逻辑/位置/观察标的/触发/失效/空间 写；01 写完后会由主编调用重新生成并置顶（含一句话结论/盘面与情绪分点/今日推演/全局风险）。")
+                         "决策胶囊（加仓/观望/减仓）与裁判结论一致；06 低吸按 逻辑/位置/观察标的/触发/失效/空间 写；05 每张主线卡要有「个股观察」一行、06 每块要有「观察标的」一行，都只能采用【个股观察 PK 结果】里选股裁判给出的名单（代码+名称+一句理由，标「观察参考，不构成买卖建议」），不得自己另编个股，没有就写「暂无」；01 写完后会由主编调用重新生成并置顶（含一句话结论/盘面与情绪分点/今日推演/全局风险）。")
     body = _chat(cfg, [
         {"role": "system", "content": build_system_prompt(ctx)},
         {"role": "user", "content": user_content},
@@ -1117,6 +1207,13 @@ def template_report(ctx: dict) -> str:
     if gm_leaders:
         seg = "；".join(f"{u['name']}({u['symbol']}) {u['pct']:+.2f}%" for u in gm_leaders[:10])
         lines.append(f"- 美股头部股：{seg}")
+    mls = ctx.get("mainline_stocks") or {}
+    if mls:
+        lines.append("## 主线个股候选（观察参考）")
+        for board, cons in list(mls.items())[:4]:
+            seg = "；".join(f"{c.get('code')} {c.get('name')}（{c.get('pct')}%，量比{c.get('volume_ratio')}）" for c in cons[:6])
+            lines.append(f"- {board}：{seg}")
+        lines.append("")
     lbe = ctx.get("lowbuy_etfs") or {}
     if lbe:
         lines.append("## 低吸ETF锚定（价格可跟踪）")

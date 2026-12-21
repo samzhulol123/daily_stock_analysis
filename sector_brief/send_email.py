@@ -451,6 +451,8 @@ def _mainline_debate(lines: list[str]) -> str:
                 fg, bg, bar = "#6d28d9", "#f5f3ff", "#7c3aed"
             elif "风险" in label:
                 fg, bg, bar = "#b91c1c", "#fef2f2", "#dc2626"
+            elif "个股" in label or "标的" in label:
+                fg, bg, bar = "#b45309", "#fffbeb", "#f59e0b"
             else:
                 fg, bg, bar = "#334155", "#f8fafc", "#cbd5e1"
             body_html = _sentiment_spans(_bold_boards(_dir_span(_inline(body))))

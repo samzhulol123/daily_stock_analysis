@@ -1019,6 +1019,58 @@ def _etf_indicators(rows: list[dict]) -> dict:
     }
 
 
+def fetch_stock_technicals(codes: list[str], days: int = 40) -> dict[str, dict]:
+    """Compact technical snapshot for individual A-share stocks (Tencent daily kline).
+
+    codes: list of 6-digit codes (with or without sh/sz prefix). Returns
+    {code: {close, pct, ma5, ma20, ret5, high20, low20, vol_ratio}}. Bounded to ~30 codes.
+    """
+    out: dict[str, dict] = {}
+    for raw_code in codes[:32]:
+        code = str(raw_code).strip().lower()
+        if not code:
+            continue
+        if not code.startswith(("sh", "sz", "bj")):
+            code = ("sh" if code.startswith("6") else "sz" if code.startswith(("0", "3")) else "bj") + code
+        try:
+            raw = http(f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={code},day,,,{days},qfq", timeout=12)
+            data = json.loads(raw.decode("utf-8", "replace"))
+            k = (data.get("data") or {}).get(code) or {}
+            rows = k.get("qfqday") or k.get("day") or []
+            bars = []
+            for r in rows:
+                if len(r) < 6:
+                    continue
+                try:
+                    bars.append({"date": r[0], "open": float(r[1]), "close": float(r[2]),
+                                 "high": float(r[3]), "low": float(r[4]), "volume": float(r[5])})
+                except (TypeError, ValueError):
+                    continue
+            if len(bars) < 21:
+                continue
+            closes = [b["close"] for b in bars]
+            close = closes[-1]
+            ma5 = sum(closes[-5:]) / 5
+            ma20 = sum(closes[-20:]) / 20
+            high20 = max(b["high"] for b in bars[-20:])
+            low20 = min(b["low"] for b in bars[-20:])
+            vol5 = sum(b["volume"] for b in bars[-6:-1]) / 5 if len(bars) >= 6 else 0
+            out[code[2:]] = {
+                "date": bars[-1]["date"],
+                "close": round(close, 2),
+                "pct": round((close / closes[-2] - 1) * 100, 2) if len(closes) >= 2 else None,
+                "ma5": round(ma5, 2), "ma20": round(ma20, 2),
+                "above_ma20": close >= ma20,
+                "ret5": round((closes[-1] / closes[-6] - 1) * 100, 2) if len(closes) >= 6 else None,
+                "high20": round(high20, 2), "low20": round(low20, 2),
+                "drawdown_20": round((close / high20 - 1) * 100, 2) if high20 else None,
+                "vol_ratio": round(bars[-1]["volume"] / vol5, 2) if vol5 else None,
+            }
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
 def fetch_lowbuy_etfs(boards: list[str]) -> dict:
     """For each low-buy board, resolve a representative tradable ETF + its technical levels."""
     out: dict[str, dict] = {}

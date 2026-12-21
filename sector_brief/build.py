@@ -339,7 +339,7 @@ def sanitize_stock_names(body: str, context: dict) -> str:
     parts = re.split(r"(?m)^(?=##\s)", body)
     cleaned = []
     for part in parts:
-        is_lowbuy = part.startswith("## 05") or "低吸布局" in part[:20]
+        is_lowbuy = part.startswith(("## 05", "## 06")) or "低吸布局" in part[:24] or "主线博弈" in part[:24]
         if is_lowbuy:
             cleaned.append(part)
             continue
@@ -553,6 +553,60 @@ def build(options: dict | None = None) -> dict:
     except Exception as exc:  # noqa: BLE001
         errors.append(f"constituents: {exc}")
 
+    # Mainline boards (for 05 主线博弈 stock picks): top movers by price and main money.
+    mainline_stocks: dict[str, list[dict]] = {}
+    try:
+        scored = []
+        for r in industries + [x for x in clean_concepts if any(k in x["name"] for k in ("软件", "AI", "传媒", "游戏", "存储", "半导体", "光模块", "通信设备", "算力", "元件", "消费电子", "机器人", "电池", "光伏", "汽车零部件"))][:120]:
+            pct = r.get("pct") or 0
+            main = r.get("main") or 0
+            if pct > 1.2 or main > 8:
+                scored.append((pct * 2 + main / 5, r))
+        scored.sort(key=lambda kv: -kv[0])
+        seen_ml: set[str] = set()
+        for _, r in scored[:4]:
+            nm = r.get("name")
+            if not nm or nm in seen_ml:
+                continue
+            seen_ml.add(nm)
+            cons = tech.fetch_board_constituents(nm, limit=12)
+            if cons:
+                mainline_stocks[nm] = cons
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"mainline stocks: {exc}")
+
+    # Update lowbuy_stocks preliminary screen to include "资金反转" boards (today main >= 10亿).
+    try:
+        prelim2 = [r for r in industries + focus + consumers
+                   if ((r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6)
+                   or ((r.get("main") or 0) >= 10 and (r.get("pct5") or 0) <= 12)]
+        prelim2.sort(key=lambda r: -((r.get("main20") or 0) + (r.get("main") or 0) * 2))
+        seen_lb2 = set(lowbuy_stocks.keys())
+        for r in prelim2[:8]:
+            nm = r.get("name")
+            if not nm or nm in seen_lb2:
+                continue
+            seen_lb2.add(nm)
+            cons = tech.fetch_board_constituents(nm, limit=10)
+            if cons:
+                lowbuy_stocks[nm] = cons
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"lowbuy constituents: {exc}")
+
+    # Technical snapshot for candidate stocks (bounded count).
+    stock_techs: dict[str, dict] = {}
+    try:
+        codes = []
+        for rows in list(mainline_stocks.values()) + list(lowbuy_stocks.values()):
+            for s in rows[:8]:
+                c = str(s.get("code") or "")
+                if c and c not in codes:
+                    codes.append(c)
+        if codes:
+            stock_techs = sources.fetch_stock_technicals(codes[:30])
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"stock tech: {exc}")
+
     # Money-flow signals: sustained accumulation vs one-day spike, and price/money divergence.
     def classify_flow(r: dict) -> str:
         main, m5, m20 = r.get("main") or 0, r.get("main5") or 0, r.get("main20") or 0
@@ -640,6 +694,8 @@ def build(options: dict | None = None) -> dict:
         "flow_signals": flow_signals,
         "lowbuy_stocks": lowbuy_stocks,
         "lowbuy_etfs": lowbuy_etfs,
+        "mainline_stocks": mainline_stocks,
+        "stock_techs": stock_techs,
         "global_markets": global_markets,
         "prev_brief": load_prev_brief(title_date, session),
         "errors": errors,
