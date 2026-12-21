@@ -37,9 +37,23 @@ JUNK_CONCEPT_KEYS = (
 )
 
 
+REGIONAL_KEYS = ("海南", "深圳", "自贸区", "自贸", "特区", "大湾区", "雄安", "新疆", "福建",
+                 "天津", "粤港澳", "横琴", "前海", "成渝", "西部", "东北", "长三角", "杭州湾",
+                 "一带一路")
+
+
 def is_junk_board(name: str) -> bool:
     lowered = (name or "").lower()
     return any(k.lower() in lowered for k in JUNK_CONCEPT_KEYS)
+
+
+def regional_boards(concepts: list[dict], limit: int = 8) -> list[dict]:
+    """Regional / policy-zone concepts (海南/深圳/自贸区等) filtered from the normal concept
+    pool but still matter when they become today's movers."""
+    rows = [r for r in concepts if any(k in (r.get("name") or "") for k in REGIONAL_KEYS)]
+    rows.sort(key=lambda r: -(r.get("pct") or 0))
+    return [{k: r.get(k) for k in ("name", "pct", "pct5", "pct20", "main", "main5", "up", "total")}
+            for r in rows[:limit]]
 
 # Concept keywords used to tag news to concepts/industries for the LLM context.
 # Each entry: (topic, include keywords, exclude keywords) - exclude removes generic false matches.
@@ -394,7 +408,15 @@ def build(options: dict | None = None) -> dict:
         except Exception as exc:  # noqa: BLE001
             errors.append(f"global: {exc}")
 
-    since = now_cst() - timedelta(hours=cfg["news_hours"])
+    # Weekend-aware window: Friday evening -> Monday morning is ~60h; on Mondays (and
+    # after holidays) widen the cut-off so weekend news is not dropped.
+    now_c = now_cst()
+    hours = int(cfg["news_hours"])
+    if now_c.weekday() == 0:          # Monday
+        hours = max(hours, 72)
+    elif now_c.weekday() == 6:        # Sunday (evening run)
+        hours = max(hours, 48)
+    since = now_c - timedelta(hours=hours)
     policy_since = now_cst() - timedelta(days=cfg.get("policy_max_age_days", 21))
     # Reuse archived news so a missed run or repeated fetch still sees each item once.
     last_run = None
@@ -428,6 +450,7 @@ def build(options: dict | None = None) -> dict:
     focus = [concept_lookup[n] for n in focus_names if n in concept_lookup]
     missing_focus = [n for n in focus_names if n not in concept_lookup]
     consumers = consumer_boards(industries, [r for r in concepts if not is_junk_board(r["name"])])
+    regionals = regional_boards(concepts)
 
     # Technical layer: MA / Bollinger / drawdown / volume ratio for tech + consumer boards.
     technicals = {}
@@ -496,6 +519,21 @@ def build(options: dict | None = None) -> dict:
             "prev_yi": round(amt_prev / 1e8),
             "change_pct": round((amt_today / amt_prev - 1) * 100, 1),
         }
+
+    # Representative ETF anchors for low-buy boards (tradable price levels for 06).
+    lowbuy_etfs: dict[str, dict] = {}
+    try:
+        prelim_lb = [r for r in industries + focus + consumers
+                     if (r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6]
+        prelim_lb.sort(key=lambda r: -(r.get("main20") or 0))
+        board_names = []
+        for r in prelim_lb[:8]:
+            nm = r.get("name")
+            if nm and nm not in board_names:
+                board_names.append(nm)
+        lowbuy_etfs = sources.fetch_lowbuy_etfs(board_names)
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"lowbuy_etfs: {exc}")
 
     # Constituents for low-buy candidates (observation names only, shown in 08).
     lowbuy_stocks: dict[str, list[dict]] = {}
@@ -593,6 +631,7 @@ def build(options: dict | None = None) -> dict:
         "industries": industries,
         "focus_concepts": focus,
         "consumer_boards": consumers,
+        "regional_boards": regionals,
         "all_concepts": clean_concepts,
         "news": tagged,
         "diff": diff,
@@ -600,6 +639,7 @@ def build(options: dict | None = None) -> dict:
         "technicals": technicals,
         "flow_signals": flow_signals,
         "lowbuy_stocks": lowbuy_stocks,
+        "lowbuy_etfs": lowbuy_etfs,
         "global_markets": global_markets,
         "prev_brief": load_prev_brief(title_date, session),
         "errors": errors,

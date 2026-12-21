@@ -74,7 +74,7 @@ jobs:
       # 收件邮箱默认发到 QQ（自己发给自己）；想换地址在仓库 Variables 加 BRIEF_EMAIL_RECEIVERS
       EMAIL_RECEIVERS: ${{ vars.BRIEF_EMAIL_RECEIVERS || '1589515335@qq.com' }}
       POLICY_MAX_AGE_DAYS: '21'
-      NEWS_HOURS: '24'
+      NEWS_HOURS: '72'
       # 按角色覆盖模型（默认全部走 LLM_MODEL；想省额度可在仓库 Variables 填这些）
       # 例：LLM_MODEL_RESEARCH=qwen3.8-flash, LLM_MODEL_DEBATE=qwen3.8-flash，裁判/主笔仍用主模型
       LLM_MODEL_RESEARCH: ${{ vars.LLM_MODEL_RESEARCH || '' }}

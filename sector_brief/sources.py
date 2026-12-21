@@ -872,6 +872,103 @@ def fetch_economic_calendar(days_ahead: int = 2) -> dict:
     return out
 
 
+# Board -> representative ETF (code, name) that retail investors actually trade.
+# Used as the anchor for 06 低吸布局: entry/stops are written on the ETF price, not on the
+# board index (which retail cannot trade).
+BOARD_ETF = [
+    (("半导体设备", "半导体材料", "半导体"), "sh588710", "科创半导体设备ETF华泰柏瑞"),
+    (("半导体", "芯片", "存储", "HBM", "存储器"), "sh512480", "半导体ETF国联安"),
+    (("通信设备", "光模块", "CPO", "算力"), "sh515880", "通信ETF国泰"),
+    (("消费电子",), "sz159732", "消费电子ETF华夏"),
+    (("机器人", "人形机器人", "执行器", "自动化设备"), "sh562500", "机器人ETF华夏"),
+    (("人工智能", "AI应用", "AIGC", "AI算力"), "sz159819", "人工智能ETF易方达"),
+    (("创新药", "生物医药", "CRO"), "sz159992", "创新药ETF银华"),
+    (("医疗", "医疗器械", "医疗服务"), "sh512170", "医疗ETF华宝"),
+    (("光伏",), "sh515790", "光伏ETF华泰柏瑞"),
+    (("固态电池", "锂电池", "电池"), "sz159755", "电池ETF广发"),
+    (("白酒", "食品饮料", "消费"), "sh512690", "酒ETF鹏华"),
+    (("食品饮料",), "sh515170", "食品饮料ETF华夏"),
+    (("旅游", "免税"), "sz159766", "旅游ETF富国"),
+    (("证券", "券商"), "sh512880", "证券ETF国泰"),
+    (("军工", "商业航天", "低空经济"), "sh512660", "军工ETF国泰"),
+    (("黄金", "贵金属"), "sh518880", "黄金ETF华安"),
+    (("有色", "稀土", "铜"), "sh512400", "有色金属ETF南方"),
+    (("汽车零部件", "汽车"), "sh516110", "汽车ETF国泰"),
+    (("消费",), "sz159928", "消费ETF汇添富"),
+    (("沪深300", "大盘"), "sh510300", "沪深300ETF华泰柏瑞"),
+    (("医药",), "sh512170", "医疗ETF华宝"),
+    (("电网设备", "电力", "绿电"), "sh561560", "电力ETF华泰柏瑞"),
+]
+
+
+def _etf_kline(code: str, days: int = 60) -> list[dict]:
+    """Daily bars for an ETF from Tencent (qfq)."""
+    try:
+        raw = http(f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={code},day,,,{days},qfq", timeout=15)
+        data = json.loads(raw.decode("utf-8", "replace"))
+        k = (data.get("data") or {}).get(code) or {}
+        rows = k.get("qfqday") or k.get("day") or []
+        out = []
+        for r in rows:
+            if len(r) < 6:
+                continue
+            try:
+                out.append({"date": r[0], "open": float(r[1]), "close": float(r[2]),
+                            "high": float(r[3]), "low": float(r[4]), "volume": float(r[5])})
+            except (TypeError, ValueError):
+                continue
+        return out
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _etf_indicators(rows: list[dict]) -> dict:
+    if len(rows) < 25:
+        return {}
+    closes = [b["close"] for b in rows]
+    last = rows[-1]
+    close = closes[-1]
+    ma5 = sum(closes[-5:]) / 5
+    ma20 = sum(closes[-20:]) / 20
+    ma60 = sum(closes[-60:]) / 60 if len(closes) >= 60 else None
+    std = (sum((c - ma20) ** 2 for c in closes[-20:]) / 20) ** 0.5
+    upper, lower = ma20 + 2 * std, ma20 - 2 * std
+    high20 = max(b["high"] for b in rows[-20:])
+    low20 = min(b["low"] for b in rows[-20:])
+    vol5 = sum(b["volume"] for b in rows[-6:-1]) / 5 if len(rows) >= 6 else 0
+    return {
+        "date": last["date"],
+        "close": round(close, 3),
+        "pct": round((close / closes[-2] - 1) * 100, 2) if len(closes) >= 2 else None,
+        "ma5": round(ma5, 3), "ma20": round(ma20, 3),
+        "ma60": round(ma60, 3) if ma60 else None,
+        "boll_upper": round(upper, 3), "boll_lower": round(lower, 3),
+        "high20": round(high20, 3), "low20": round(low20, 3),
+        "vol_ratio": round(last["volume"] / vol5, 2) if vol5 else None,
+        "above_ma20": close >= ma20,
+        "above_ma60": bool(ma60 and close >= ma60),
+        "ret5": round((closes[-1] / closes[-6] - 1) * 100, 2) if len(closes) >= 6 else None,
+        "ret20": round((closes[-1] / closes[-21] - 1) * 100, 2) if len(closes) >= 21 else None,
+    }
+
+
+def fetch_lowbuy_etfs(boards: list[str]) -> dict:
+    """For each low-buy board, resolve a representative tradable ETF + its technical levels."""
+    out: dict[str, dict] = {}
+    for board in boards:
+        name = str(board or "")
+        if not name:
+            continue
+        for keys, code, etf_name in BOARD_ETF:
+            if any(k in name for k in keys):
+                rows = _etf_kline(code)
+                ind = _etf_indicators(rows)
+                if ind:
+                    out[name] = {"code": code, "name": etf_name, **ind}
+                break
+    return out
+
+
 def fetch_margin_balance() -> dict:
     """SSE margin financing balance (daily, T-1) with day-over-day change — leverage sentiment."""
     out = {"rows": []}
@@ -1045,9 +1142,11 @@ def _news_key(text: str) -> str:
     return hashlib.md5(norm.encode("utf-8")).hexdigest()
 
 
-def fetch_sina(limit: int = 50) -> list[dict]:
+def fetch_sina(limit: int = 800) -> list[dict]:
     items = []
-    for page in range(1, 3):
+    # 7x24 feed has ~50 items/page, ~35 pages/day on busy days. 30 pages (~1500 items)
+    # covers a full weekend + Monday morning so weekend news is not lost.
+    for page in range(1, 31):
         q = urllib.parse.urlencode({
             "page": str(page), "page_size": "50", "zhibo_id": "152",
             "tag_id": "0", "type": "0", "dire": "f", "dpc": "1",
@@ -1073,26 +1172,38 @@ def fetch_sina(limit: int = 50) -> list[dict]:
     return items[:limit]
 
 
-def fetch_wallstreetcn(limit: int = 80) -> list[dict]:
+def fetch_wallstreetcn(limit: int = 400) -> list[dict]:
     items = []
     for channel in ("a-stock-channel", "global-channel"):
-        q = urllib.parse.urlencode({"channel": channel, "client": "pc", "limit": "50"})
-        data = get_json("https://api-one-wscn.awtmt.com/apiv1/content/lives?" + q,
-                        {"Referer": "https://wallstreetcn.com/"})
-        for row in ((data.get("data") or {}).get("items") or []):
-            text = _clean_text(row.get("content_text") or row.get("title"))
-            if not text:
-                continue
-            ts = row.get("display_time")
-            score = int(row.get("score") or 0)
-            items.append({
-                "source": "华尔街见闻",
-                "time": datetime.fromtimestamp(int(ts), CST).strftime("%Y-%m-%d %H:%M") if ts else "",
-                "text": text,
-                "tags": list(row.get("channels") or [])[:2],
-                "important": score >= 2 or bool(row.get("title")),
-                "hot": score,
-            })
+        cursor = ""
+        for _page in range(4):
+            q = urllib.parse.urlencode({"channel": channel, "client": "pc", "limit": "100"})
+            if cursor:
+                q += "&cursor=" + str(cursor)
+            data = get_json("https://api-one-wscn.awtmt.com/apiv1/content/lives?" + q,
+                            {"Referer": "https://wallstreetcn.com/"})
+            payload = data.get("data") or {}
+            batch = payload.get("items") or []
+            if not batch:
+                break
+            for row in batch:
+                text = _clean_text(row.get("content_text") or row.get("title"))
+                if not text:
+                    continue
+                ts = row.get("display_time")
+                score = int(row.get("score") or 0)
+                items.append({
+                    "source": "华尔街见闻",
+                    "time": datetime.fromtimestamp(int(ts), CST).strftime("%Y-%m-%d %H:%M") if ts else "",
+                    "text": text,
+                    "tags": list(row.get("channels") or [])[:2],
+                    "important": score >= 2 or bool(row.get("title")),
+                    "hot": score,
+                })
+            cursor = payload.get("next_cursor") or ""
+            if not cursor:
+                break
+            time.sleep(0.2)
     return items[:limit]
 
 

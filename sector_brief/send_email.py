@@ -154,14 +154,16 @@ def _head_pills(raw: str) -> str:
     out = []
     decision = ""
     states = []
+    etf = ""
     for part in parts:
         part = part.strip()
         if part.startswith(("决策", "操作")):
             decision = re.sub(r"^(?:决策|操作)\s*[:：]?\s*", "", part).strip()
-            # tolerate "加仓（…）" style
             dm = re.match(r"(加仓|观望|减仓|持有|回避|低吸)", decision)
             if dm:
                 decision = dm.group(1)
+        elif part.startswith("ETF"):
+            etf = re.sub(r"^ETF\s*[:：]?\s*", "", part).strip()
         elif part.startswith(("状态", "类型")):
             states.append(re.sub(r"^(?:状态|类型)\s*[:：]?\s*", "", part).strip())
         else:
@@ -171,6 +173,11 @@ def _head_pills(raw: str) -> str:
             out.append(_pill(st))
     if decision:
         out.append(_decision_pill(decision))
+    if etf:
+        out.append(
+            '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700;'
+            'color:#0e7490;background:#ecfeff;margin:0 4px 0 0;white-space:nowrap">ETF ' + html.escape(etf) + '</span>'
+        )
     return "".join(out)
 
 

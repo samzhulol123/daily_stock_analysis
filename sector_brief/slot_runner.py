@@ -1,15 +1,19 @@
-"""Punctual slot runner for the three daily briefs.
+"""Slot runner for the three daily briefs.
 
 GitHub `schedule` triggers on shared runners arrive late or get dropped (observed:
-12:30 CST slot arrived 14:40; other slots missing; legacy 18:00 arrived 03:46 next day).
-The workflow schedules an early "anchor" trigger plus an on-time trigger for each slot.
+an 08:45 CST cron arriving at 14:12 CST, an evening cron arriving 02:26 next day).
+The workflow schedules early anchor + on-time triggers for each slot.
 
 This script:
 - skips weekends / A-share holidays (akshare calendar, with weekday fallback)
 - skips if the same day+session was already sent (data/sector_brief/sent_slots.json)
 - if triggered early, waits until the exact Beijing target minute
-- if triggered very late (outside the catch-up window), skips instead of sending at a weird hour
-- runs main.py with the slot's --session
+- if triggered late, it does NOT skip: it re-maps the session by current Beijing time
+  (before 11:30 -> premarket, 11:30-15:30 -> midday, after 15:30 -> evening) and sends,
+  so a delayed schedule trigger still produces a usable brief
+- an evening trigger that slips past midnight still sends yesterday's evening brief
+  when yesterday was a trading day and its evening slot was not sent
+- runs main.py with the resolved session
 
 Usage: python slot_runner.py premarket|midday|evening
 """
@@ -27,11 +31,12 @@ ROOT = Path(__file__).resolve().parent
 DATA = (ROOT.parent / "data" / "sector_brief") if (ROOT.parent / ".github").exists() else (ROOT / "data")
 SENT_STATE = DATA / "sent_slots.json"
 
-# session -> (target hour, minute, catch-up window in minutes after target)
+# Intended slot -> (target hour, minute) in Beijing time. Late triggers are re-mapped
+# by wall clock rather than skipped, so any delay still delivers a sensible brief.
 SLOTS = {
-    "premarket": (8, 45, 40),   # usable until 09:25
-    "midday": (12, 45, 35),     # usable until 13:20
-    "evening": (22, 0, 90),     # usable until 23:30
+    "premarket": (8, 45),
+    "midday": (12, 45),
+    "evening": (22, 0),
 }
 EARLY_MIN = 45                    # anchors may be up to 45 minutes early; wait for target
 
@@ -76,6 +81,15 @@ def _is_trading_day(now: datetime) -> tuple[bool, str]:
     return True, "calendar empty, assume trading day"
 
 
+def _session_by_clock(now: datetime) -> str:
+    minute = now.hour * 60 + now.minute
+    if minute < 11 * 60 + 30:
+        return "premarket"
+    if minute < 15 * 60 + 30:
+        return "midday"
+    return "evening"
+
+
 def _sleep_until(target: datetime) -> None:
     while True:
         left = (target - _now()).total_seconds()
@@ -90,29 +104,53 @@ def main() -> int:
     if len(sys.argv) < 2 or sys.argv[1] not in SLOTS:
         print("usage: python slot_runner.py premarket|midday|evening")
         return 2
-    session = sys.argv[1]
-    hh, mm, window = SLOTS[session]
+    intended = sys.argv[1]
+    hh, mm = SLOTS[intended]
     now = _now()
     day = now.strftime("%Y-%m-%d")
     target = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    sent = _load_sent()
+
+    # Early-morning catch-up: an evening trigger that slips past midnight still belongs
+    # to yesterday's evening slot when yesterday was a trading day and it was not sent.
+    minute = now.hour * 60 + now.minute
+    if intended == "evening" and minute < 8 * 60 + 30:
+        yday = now - timedelta(days=1)
+        y_key = yday.strftime("%Y-%m-%d")
+        y_trading, _ = _is_trading_day(yday.replace(hour=10))
+        if y_trading and "evening" not in (sent.get(y_key) or []):
+            print(f"[slot] {_stamp()} early-morning catch-up: sending yesterday evening ({y_key})", flush=True)
+            result = subprocess.run([sys.executable, "main.py", "--mode", "llm", "--session", "evening"])
+            print(f"[slot] {_stamp()} evening({y_key}) exit={result.returncode}", flush=True)
+            if result.returncode == 0:
+                _mark_sent(y_key, "evening")
+            return result.returncode
 
     trading, why = _is_trading_day(now)
-    print(f"[slot] {now.strftime('%Y-%m-%d %H:%M:%S')} CST session={session} "
+    print(f"[slot] {now.strftime('%Y-%m-%d %H:%M:%S')} CST intended={intended} "
           f"trading={trading} ({why})", flush=True)
     if not trading:
-        return 0
-
-    if session in _load_sent().get(day, []):
-        print(f"[slot] {session} already sent today, skip", flush=True)
+        print("[slot] non-trading day, skip", flush=True)
         return 0
 
     offset_min = (now - target).total_seconds() / 60
     if offset_min < -EARLY_MIN:
-        print(f"[slot] triggered {-offset_min:.0f} min early, skip", flush=True)
+        print(f"[slot] triggered {-offset_min:.0f} min before {intended} target, skip", flush=True)
         return 0
-    if offset_min > window:
-        print(f"[slot] triggered {offset_min:.0f} min late (window {window} min), skip", flush=True)
+
+    # Resolve the session to send: inside the slot's window use intended; if late,
+    # re-map by current Beijing time so a delayed trigger still sends a usable brief.
+    session = intended
+    if offset_min > 40:
+        mapped = _session_by_clock(now)
+        if mapped != intended:
+            print(f"[slot] {intended} trigger arrived {offset_min:.0f} min late -> re-map to {mapped}", flush=True)
+        session = mapped
+
+    if session in (sent.get(day) or []):
+        print(f"[slot] {session} already sent today, skip", flush=True)
         return 0
+
     if offset_min < 0:
         print(f"[slot] early by {-offset_min:.0f} min, waiting until {hh:02d}:{mm:02d} CST", flush=True)
         _sleep_until(target)
