@@ -1,0 +1,69 @@
+name: sector-probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TZ: Asia/Shanghai
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: install deps
+        run: |
+          pip install -q akshare pandas
+      - name: probe endpoints
+        working-directory: sector_brief
+        run: |
+          python - <<'PY'
+          import sys, time
+          import sources, tech
+          def run(name, fn):
+              t0 = time.time()
+              try:
+                  r = fn()
+                  if isinstance(r, list):
+                      info = f"list[{len(r)}]"
+                      if r and isinstance(r[0], dict):
+                          info += " sample=" + str({k: r[0][k] for k in list(r[0].keys())[:5]})[:120]
+                  elif isinstance(r, dict):
+                      info = "keys=" + ",".join(list(r.keys())[:10])
+                      info += " val=" + str({k: r[k] for k in list(r.keys())[:4] if k != 'errors'})[:180]
+                      if r.get('errors'):
+                          info += f" errors={r['errors']}"
+                  else:
+                      info = str(r)[:160]
+                  print(f"[OK] {name} ({time.time()-t0:.1f}s) {info}")
+              except Exception as e:
+                  print(f"[FAIL] {name} ({time.time()-t0:.1f}s) {type(e).__name__}: {str(e)[:200]}")
+          run('fetch_industries', sources.fetch_industries)
+          run('fetch_indices', sources.fetch_indices)
+          run('fetch_index_moneyflow', sources.fetch_index_moneyflow)
+          run('_market_flow_from_industries', sources._market_flow_from_industries)
+          run('fetch_margin_balance', sources.fetch_margin_balance)
+          from pathlib import Path
+          run('fetch_etf_shares', lambda: sources.fetch_etf_shares(Path('data/etf_shares.json')))
+          run('fetch_breadth_and_limits', sources.fetch_breadth_and_limits)
+          run('fetch_us_leaders', sources.fetch_us_leaders)
+          run('fetch_hk_tech', sources.fetch_hk_tech)
+          run('fetch_economic_calendar', lambda: sources.fetch_economic_calendar(2))
+          run('fetch_stock_technicals', lambda: sources.fetch_stock_technicals(['300433','002139']))
+          run('fetch_lowbuy_etfs', lambda: sources.fetch_lowbuy_etfs(['半导体设备','软件开发']))
+          run('tech._board_bars', lambda: tech._board_bars('881272'))
+          run('tech.fetch_board_constituents', lambda: tech.fetch_board_constituents('软件开发', 10))
+          run('fetch_sina', lambda: sources.fetch_sina(200))
+          run('fetch_wallstreetcn', lambda: sources.fetch_wallstreetcn(100))
+          run('fetch_cls', lambda: sources.fetch_cls(20))
+          run('fetch_gov_policy', lambda: sources.fetch_gov_policy(20))
+          gm = run('fetch_global_markets', sources.fetch_global_markets)
+          if gm:
+              for k in ('futures','indices','asia_peers','hk_tech','us_leaders','calendar','index_flow','market_flow','margin','etf_shares'):
+                  v = gm.get(k)
+                  print(f"  gm.{k}: " + (f"len={len(v)}" if isinstance(v, list) else f"keys={list(v.keys())[:8]}" if isinstance(v, dict) else str(v)))
+          PY
