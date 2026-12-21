@@ -22,6 +22,7 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 - 消费线看 `consumer_boards`（食品饮料、白酒、啤酒、乳业、旅游、免税、零售、家电、家居、纺织服装、化妆品、宠物、养老、教育、汽车等），必须单独审视：走强时进 05 主线，走弱时在 01/05 或 06 中给出结论，或在 05 末尾用一行"弱侧对照"带过——哪怕结论是"消费全线走弱/资金流出"也要写，不能因为弱就不提。
 - 两条线都要覆盖：至少 1 条科技观察点、1 条消费观察点；哪条强、哪条弱、资金从哪条切到哪条要写清。
 - 区域/政策主题（数据里的 `regional_boards`：海南自贸区、深圳特区、深圳国资改革、粤港澳自贸区、雄安、自贸区等）经常在一两天内成为最强主线，**不能忽略**：每天扫一遍 regional_boards，涨幅居前或主力明显流入的要在 01/02 点出主题与催化，若连续放量可进入 05 主线或 04 事件前瞻跟踪；只做主题层面，不点名个股。
+- **大模型/AI应用/传媒**是 2026 年的高频主线（软件、IT服务、AI应用、AIGC、Sora、ChatGPT、DeepSeek、智谱AI、Kimi概念、豆包概念、传媒、影视、游戏、数据要素、云计算）：每天必须检查它们当日的涨幅、主力资金与 ETF（软件ETF 159899/159036、传媒ETF 512980、游戏ETF 159869、人工智能ETF 159819 等），隔夜 Anthropic/其他大模型美股与港股大模型（腾讯/阿里/百度/快手/商汤/范式智能/恒生科技）的异动要映射到这些 A 股方向；即使 20 日资金仍为负，只要今日主力大幅转正（>=10亿）或涨幅居前，也要进入 06 低吸的"资金反转"候选。
 - 板块标签用"共振/修复/脉冲/退潮"时，必须同时说明它是强侧还是弱侧。
 
 写作前在内部完成检查，不输出过程：
@@ -47,6 +48,7 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 - 区分"美股已经涨了 → A股明天补涨/高开"与"美股涨但A股昨天已提前反映 → 防高开兑现"；用 A 股对应板块昨日的涨跌与主力资金验证。
 - 举例：英伟达/博通/美光大涨 → A股 AI算力、CPO、存储、液冷、半导体设备 的映射；苹果涨 → 消费电子链；特斯拉涨 → 汽车零部件、锂电、机器人。
 - 写入 02 昨日A股与外盘时，把最关键的 1~2 条美股头部股链条单独成一行（或在"美股/费半"那一行里写清）；在 03 或 05/06 里用到时也要呼应。
+- **大模型/AI 应用链条**：`global_markets.us_leaders` 里有 Anthropic（ANT）等大模型公司，`global_markets.hk_tech` 里有港股大模型/科技龙头（腾讯、阿里、百度、快手、商汤、范式智能等）与恒生科技；DeepSeek/大模型的消息在新闻里。**每天必须检查**：Anthropic(ANT)、其他大模型美股、港股大模型龙头隔夜的涨跌，以及 DeepSeek/国产大模型的消息，一旦出现（涨跌>5% 或进入头条）就要在 02 外盘、03 大事、05 主线中映射到 A 股 **AI应用/软件/传媒/数据要素** 等板块，并标"已抢跑/未计价"；不要因为"不在传统 44 只美股龙头里"或"20日主力为负"就忽略这类当天的强势主线。
 【三、政策与消息面（≤20%，政策解读优先，必须解释不能复述）】
 只关注最近约两三周内的政策（数据已过滤）；更早的旧文件、旧提法即使被新闻再提也按"无新增量"忽略；同一政策连续多日出现，只写今日新增进展。新闻源带"中国政府网/政策"标签的是一手原文，优先引用。
 每条政策**结论先行**，控制在2行以内（≤70字）：
@@ -133,6 +135,7 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 - **美股/费半**：（要写费半，并挑 1~3 只当晚异动最大的美股头部股，例如"英伟达+3.4%、美光+7.9%"并落到对应A股板块）
 - **亚太**：（KOSPI/日经/台湾加权；早盘跑写"08:30早盘"，晚上写"今日收盘"）
 - **美股头部股链条**（可选加一行）：只写对 A 股最有传导意义的 1~3 只美股龙头（数据见 `global_markets.us_leaders`，每只带 `a_share_chain` 上下游公司池）；写到某只龙头时，直接引用它的 `a_share_chain` 环节与代表公司（写"角色/环节：公司列表"），并标明是观察参考、不构成买卖建议。
+- **港股大模型/科技**（可选加一行）：数据见 `global_markets.hk_tech`（恒生科技指数 + 腾讯/阿里/百度/快手/商汤/范式智能等）：写清恒生科技涨跌与 1~2 只大模型龙头的涨跌，并映射次日 A 股 AI应用/软件/传媒；**Anthropic 等大模型美股若异动必须点名**。
 每行写到受益板块时必须写出具体板块名，如"**利好** **油气/油运/煤炭**""**利空** **航空/化纤/物流**"（不要写"利好顺周期"这种不点名的泛称）。
 每条写到受益板块时用 **利好** 或 **利空** 标在板块名前，如"**利好** 油气/煤炭""**利空** 航空/化纤"（渲染层会标红/标绿）；利好标红、利空标绿只用于 02 外盘部分。
 **A股三大指数资金流（数据里的 global_markets.index_flow；若为空则用 market_flow 的行业资金汇总代理）：** 用一行写清上证/深证/创业板指今日主力净流入（亿元）、3日累计、超大单/大单方向；若只有 market_flow，写全市场行业资金汇总净额、5日/20日累计与前3流入/后3流出行业；并说明是"权重护盘/资金撤退"还是"普涨流入"，结合 01 盘面与 04 主线判断。
@@ -176,7 +179,8 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 - 风险（右侧风险）：现在就追高会怎么亏——兑现条件、承接位、失效阈值、最晚离场观察时点（如10:00/14:30）；至少一条卡写"高位股补跌/指数护盘个股失血"这类反向风险。**必须结合日历事件**：写出未来 1~2 天哪些宏观数据/美股财报/政策可能触发或放大回撤（如"今晚美国初请失业金超预期→美债上行→半导体高开回落"），并给出具体数值触发条件；若数据里没有事件，写"未来两日无重大事件，风险主要来自盘面"
 ## 06 低吸布局（左侧）
 先给结论：今天有没有"位置合适、逻辑未破、等触发"的方向；宁缺毋滥，没有就写"当前没有满足条件的低吸方向"并说明原因（如全市场退潮、强侧太拥挤），不硬凑。
-数据里的 `lowbuy_candidates` 是初筛（20日主力为正、5日涨幅不过热），只是起点，必须自己再筛：中期逻辑未破（20日主力不为大额净流出，且有政策/景气/涨价至少一条支撑）+ 当前是回调或横盘而非破位 + 5日/20日涨幅不过热 + 出现资金流出收窄或逆势承接迹象；不选仍在加速的强侧（那是追高），也不选基本面走坏的纯超跌。
+类型包含三类：回踩承接（20日主力为正、回调中）、超跌修复（跌幅大但是否极泰来）、**突破回踩 / 资金反转**（20日主力仍为负但今日主力明显转正、刚启动的第一天，这类最容易被忽略但往往是次日最强），都要在写之前拿"涨幅是否已大、是否放量"再筛一遍。
+数据里的 `lowbuy_candidates` 是初筛，包含两类：①回踩承接（20日主力为正、5日涨幅不过热）；②资金反转/启动（lb_type="资金反转（20日仍负、今日主力转正）"：20日主力仍为负但今日主力流入 ≥10亿，说明资金刚开始回流、仍在左侧——这类要重点看，不能因为 20 日为负就一律排除）。只是起点，必须自己再筛：中期逻辑未破（有政策/景气/涨价/产业催化至少一条支撑）+ 当前是回调/横盘或刚启动而非已加速破位 + 出现资金流出收窄或逆势承接/逆转迹象；不选已经连续大涨、5日涨幅>12%的追高方向，也不选基本面走坏的纯超跌。
 **用可交易的 ETF 做锚**：数据里的 `lowbuy_etfs` 已为每个候选板块配了一个散户常买的代表 ETF（代码 + 名称 + 现价 + 5/20/60日线 + 布林上下轨 + 20日高低点 + 量比 + 5/20日涨幅），写法要求：
 - 每个板块开头先点出 ETF 代码与名称（如"半导体设备（科创半导体设备ETF 588710）"），**用 ETF 的价格写位置、触发、失效、空间**，不要再写"板块指数 2173 / 1960"这种用户无法跟踪的指数点位；
 - 价格写两到三位小数（ETF 净值价，如 0.83），支撑/压力用 ETF 的 5日线、20日线、60日线、布林上下轨、20日低/高点这些真实价位；
@@ -424,25 +428,40 @@ def _tech_block(tech_map: dict, focus: list[dict], industries: list[dict]) -> di
 
 
 def _lowbuy_candidates(rows: list[dict]) -> list[dict]:
-    """Boards whose mid-term money flow is intact while price has pulled back.
+    """Low-buy candidates: two kinds, not only "20-day money still positive".
 
-    Heuristic: 20-day main inflow positive, 5-day gain not overheated, not in freefall
-    today. Only a starting list for 06 低吸布局, the model still has to argue the logic.
+    A) 回踩承接: 20-day main inflow positive, 5-day not overheated, today not freefalling.
+    B) 资金反转/启动: 20-day still negative BUT today's main inflow turns strongly positive
+       (>= 10亿 or >= 1% of turnover proxy) or 5-day turns positive -> these are the
+       "left side just turned" boards (e.g. 软件/AI应用/传媒 after a long outflow).
     """
-    picked, seen = [], set()
+    picked_a, picked_b, seen = [], [], set()
     for r in rows:
         if r.get("name") in seen:
             continue
         seen.add(r.get("name"))
         main20 = r.get("main20") or 0
+        main5 = r.get("main5") or 0
+        main = r.get("main") or 0
         pct5 = r.get("pct5") or 0
         pct = r.get("pct") or 0
-        if main20 <= 0 or pct5 > 6 or pct < -6:
+        if pct5 > 12 or pct < -6:
             continue
-        picked.append(r)
-    picked.sort(key=lambda r: -(r.get("main20") or 0))
-    return [{k: r.get(k) for k in ("name", "pct", "pct5", "pct20", "main", "main5", "main20", "up", "total") if k in r}
-            for r in picked[:10]]
+        if main20 > 0 and pct5 <= 6:
+            picked_a.append(r)
+        elif main20 <= 0 and main >= 10:
+            # revisit: 20日仍为负但今日主力明显转正（>=10亿），标记类型
+            r2 = dict(r)
+            r2["lb_type"] = "资金反转（20日仍负、今日主力转正）"
+            picked_b.append(r2)
+    picked_a.sort(key=lambda r: -(r.get("main20") or 0))
+    picked_b.sort(key=lambda r: -(r.get("main") or 0))
+    out = picked_a[:8] + picked_b[:6]
+    slim = []
+    for r in out:
+        slim.append({k: r.get(k) for k in ("name", "pct", "pct5", "pct20", "main", "main5",
+                                            "main20", "up", "total", "lb_type") if k in r})
+    return slim[:12]
 
 
 def _style_block(ctx: dict) -> dict:
@@ -565,6 +584,9 @@ def _clean_global(gm: dict) -> dict:
                         "boards": u.get("boards") or [],
                         "a_share_chain": _us_chain(u.get("symbol"))}
                        for u in (gm.get("us_leaders") or [])],
+        "hk_tech": [{"symbol": u["symbol"], "name": u["name"], "pct": u["pct"],
+                     "boards": u.get("boards") or []}
+                    for u in (gm.get("hk_tech") or [])],
         "unavailable": [{"name": n, "note": note} for n, note in (gm.get("unavailable") or [])],
     }
     return out

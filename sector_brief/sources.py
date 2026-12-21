@@ -574,6 +574,14 @@ US_LEADERS = [
     ("usCRM", "赛富时", ["AI应用", "SaaS", "企业软件"]),
     ("usNFLX", "奈飞", ["传媒", "游戏", "AI应用"]),
     ("usCRWD", "CrowdStrike", ["网络安全", "软件"]),
+    # 大模型/AI 应用
+    ("usANT", "Anthropic", ["AI应用", "软件", "大模型", "AI智能体"]),
+        ("usDOCU", "DocuSign", ["AI应用", "软件"]),
+    ("usSNOW", "Snowflake", ["AI应用", "数据要素", "云计算"]),
+    ("usDDOG", "Datadog", ["AI应用", "云计算", "软件"]),
+    ("usTEAM", "Atlassian", ["AI应用", "软件"]),
+    ("usPANW", "Palo Alto", ["网络安全", "AI应用"]),
+    ("usZS", "Zscaler", ["网络安全", "AI应用"]),
     # 汽车 / 机器人 / 消费
     ("usTSLA", "特斯拉", ["汽车零部件", "锂电池", "机器人", "智能驾驶"]),
     ("usSHOP", "Shopify", ["跨境电商", "SaaS"]),
@@ -585,6 +593,59 @@ US_LEADERS = [
     ("usMCD", "麦当劳", ["餐饮", "预制菜"]),
     ("usHD", "家得宝", ["家居", "建材"]),
 ]
+
+
+# Hong Kong tech / AI-model names (Tencent hk<code> quotes): these move with US AI
+# sentiment and often lead A-share AI应用/软件 the next day.
+HK_TECH_LEADERS = [
+    ("hk00700", "腾讯控股", ["游戏", "AI应用", "互联网"]),
+    ("hk09988", "阿里巴巴-W", ["云计算", "AI应用", "电商"]),
+    ("hk09888", "百度集团-W", ["AI应用", "大模型", "智能驾驶"]),
+    ("hk01024", "快手-W", ["AI应用", "传媒", "短视频"]),
+    ("hk00020", "商汤-W", ["AI应用", "大模型", "算力"]),
+    ("hk01810", "小米集团-W", ["消费电子", "AI手机", "智能汽车"]),
+    ("hk00981", "中芯国际", ["半导体", "晶圆代工"]),
+    ("hk09618", "京东集团-SW", ["电商", "消费"]),
+    ("hk06682", "范式智能", ["AI应用", "大模型", "软件"]),
+    ("hk02628", "中国人寿", ["保险", "金融"]),
+]
+
+
+def fetch_hk_tech() -> list[dict]:
+    """HK tech / AI-model leaders + Hang Seng Tech index (Tencent hk quotes)."""
+    syms = [s for s, _, _ in HK_TECH_LEADERS] + ["hkHSTECH", "hkHSI"]
+    try:
+        raw = http("https://qt.gtimg.cn/q=" + ",".join(syms), timeout=15).decode("gbk", "replace")
+    except Exception:  # noqa: BLE001
+        return []
+    found: dict[str, dict] = {}
+    for chunk in raw.split(";"):
+        m = re.search(r'v_(hk\w+)="([^"]*)"', chunk)
+        if not m or not m.group(2):
+            continue
+        p = m.group(2).split("~")
+        if len(p) < 33:
+            continue
+        try:
+            price = float(p[3])
+            pct = float(p[32]) if p[32] not in ("", "-") else 0.0
+        except ValueError:
+            continue
+        found[m.group(1).lower()] = {"price": round(price, 2), "pct": round(pct, 2),
+                                     "name": p[1]}
+    out = []
+    for sym, label, boards in HK_TECH_LEADERS:
+        q = found.get(sym.lower())
+        if q:
+            out.append({"symbol": sym[2:].upper(), "name": label, "pct": q["pct"],
+                        "price": q["price"], "boards": boards})
+    if "hkhstech" in found:
+        out.append({"symbol": "HSTECH", "name": "恒生科技指数", "pct": found["hkhstech"]["pct"],
+                    "price": found["hkhstech"]["price"], "boards": ["AI应用", "软件", "互联网"]})
+    if "hkhsi" in found:
+        out.append({"symbol": "HSI", "name": "恒生指数", "pct": found["hkhsi"]["pct"],
+                    "price": found["hkhsi"]["price"], "boards": ["港股"]})
+    return out
 
 
 def fetch_us_leaders() -> list[dict]:
@@ -880,7 +941,7 @@ BOARD_ETF = [
     (("半导体", "芯片", "存储", "HBM", "存储器"), "sh512480", "半导体ETF国联安"),
     (("通信设备", "光模块", "CPO", "算力"), "sh515880", "通信ETF国泰"),
     (("消费电子",), "sz159732", "消费电子ETF华夏"),
-    (("机器人", "人形机器人", "执行器", "自动化设备"), "sh562500", "机器人ETF华夏"),
+    (("机器人", "人形机器人", "执行器", "自动化设备", "减速器", "丝杠"), "sh562500", "机器人ETF华夏"),
     (("人工智能", "AI应用", "AIGC", "AI算力"), "sz159819", "人工智能ETF易方达"),
     (("创新药", "生物医药", "CRO"), "sz159992", "创新药ETF银华"),
     (("医疗", "医疗器械", "医疗服务"), "sh512170", "医疗ETF华宝"),
@@ -894,6 +955,12 @@ BOARD_ETF = [
     (("黄金", "贵金属"), "sh518880", "黄金ETF华安"),
     (("有色", "稀土", "铜"), "sh512400", "有色金属ETF南方"),
     (("汽车零部件", "汽车"), "sh516110", "汽车ETF国泰"),
+    (("软件", "IT服务", "ChatGPT", "AI应用", "AIGC", "Sora", "数据要素", "云计算",
+       "DeepSeek", "大模型", "TMT", "华为", "人工智能", "AI智能体", "国产软件", "EDA"), "sz159899", "软件ETF招商"),
+    (("软件开发",), "sz159036", "软件开发ETF华宝"),
+    (("传媒", "影视", "短剧", "文化传媒"), "sh512980", "传媒ETF广发"),
+    (("游戏", "网络游戏", "云游戏"), "sz159869", "游戏ETF华夏"),
+    (("云计算", "数据中心"), "sh516510", "云计算ETF易方达"),
     (("消费",), "sz159928", "消费ETF汇添富"),
     (("沪深300", "大盘"), "sh510300", "沪深300ETF华泰柏瑞"),
     (("医药",), "sh512170", "医疗ETF华宝"),
@@ -1022,6 +1089,12 @@ def fetch_global_markets() -> dict:
     us_leaders = fetch_us_leaders()
     if us_leaders:
         result["us_leaders"] = us_leaders
+    try:
+        hk_tech = fetch_hk_tech()
+        if hk_tech:
+            result["hk_tech"] = hk_tech
+    except Exception as exc:  # noqa: BLE001
+        result["errors"].append(f"hk tech: {exc}")
     try:
         idx_flow = fetch_index_moneyflow()
         if idx_flow:
