@@ -111,8 +111,34 @@ def _concept_inner_code(ths_concept_code: str) -> str | None:
     return inner or None
 
 
+def _today_bar(ths_code: str) -> dict | None:
+    """Today's OHLCV row from THS today.js (the yearly file lags by one session).
+
+    Fields: 1=date(YYYYMMDD), 7/8/9 = open/high/low, 11 = last price, 13 = volume,
+    19 = amount. A same-day close is not published in the yearly file until later.
+    """
+    try:
+        raw = _get(f"https://d.10jqka.com.cn/v4/line/bk_{ths_code}/01/today.js")
+    except Exception:  # noqa: BLE001
+        return None
+    m = re.search(r'"1"\s*:\s*"(\d{8})"', raw)
+    if not m:
+        return None
+    def num(key: str):
+        hit = re.search(rf'"{key}"\s*:\s*"?([-\d.]+)"?', raw)
+        return float(hit.group(1)) if hit else None
+    date, last = m.group(1), num("11")
+    if not date or last is None or last <= 0:
+        return None
+    return {
+        "date": date, "open": num("7") or last, "high": num("8") or last,
+        "low": num("9") or last, "close": last,
+        "volume": num("13") or 0.0, "amount": num("19") or 0.0,
+    }
+
+
 def _board_bars(ths_code: str) -> list[dict]:
-    """Daily OHLCV rows for the current year from THS line JS."""
+    """Daily OHLCV rows for the current year from THS line JS (+ today.js if missing)."""
     cache_key = f"bars:{ths_code}"
     hit = _CACHE.get(cache_key)
     if hit and time.time() - hit[0] < 3600:
@@ -134,6 +160,9 @@ def _board_bars(ths_code: str) -> list[dict]:
                     })
     except Exception:  # noqa: BLE001
         rows = []
+    today = _today_bar(ths_code)
+    if today and (not rows or rows[-1]["date"] < today["date"]):
+        rows.append(today)
     _CACHE[cache_key] = (time.time(), json.dumps(rows) if rows else "")
     return rows
 

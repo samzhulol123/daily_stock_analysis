@@ -400,13 +400,16 @@ def fetch_etf_shares(state_path) -> dict:
             shares = cur_map[code]
         # Eastmoney live quote fallback (f85 total shares, f43 price in 0.001)
         if not shares:
-            try:
-                u = f"https://push2.eastmoney.com/api/qt/stock/get?secid={secid}&fields=f57,f58,f43,f60,f85,f116"
-                data = get_json(u, {"Referer": "https://quote.eastmoney.com/"}, timeout=15).get("data") or {}
-                shares = float(data.get("f85") or 0)
-                price = float(data.get("f43") or 0) / 1000.0
-            except Exception as exc:  # noqa: BLE001
-                print(f"[etf] {name} em failed: {exc}", flush=True)
+            for host in ("push2.eastmoney.com", "push2delay.eastmoney.com"):
+                try:
+                    u = f"https://{host}/api/qt/stock/get?secid={secid}&fields=f57,f58,f43,f60,f85,f116"
+                    data = get_json(u, {"Referer": "https://quote.eastmoney.com/"}, timeout=15).get("data") or {}
+                    shares = float(data.get("f85") or 0)
+                    price = float(data.get("f43") or 0) / 1000.0
+                    if shares:
+                        break
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[etf] {name}@{host} failed: {exc}", flush=True)
         if not shares:
             continue
         row = {"name": name, "code": code, "price": round(price, 3),
@@ -1094,8 +1097,44 @@ def fetch_lowbuy_etfs(boards: list[str]) -> dict:
     return out
 
 
+def _margin_from_eastmoney() -> dict:
+    """Margin financing balance via Eastmoney datacenter (works when SSE/akshare blocks CI).
+
+    RPTA_RZRQ_LSHJ: RZYE 融资余额 / RZMRE 融资买入额 (元); DIM_DATE is the trading day.
+    """
+    out: dict = {"rows": []}
+    try:
+        u = ("https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPTA_RZRQ_LSHJ"
+             "&columns=ALL&sortColumns=DIM_DATE&sortTypes=-1&pageSize=8")
+        raw = http(u, {"Referer": "https://data.eastmoney.com/"}, timeout=15)
+        data = json.loads(raw.decode("utf-8", "replace"))
+        rows = []
+        for r in (data.get("result") or {}).get("data") or []:
+            try:
+                rows.append({
+                    "date": str(r.get("DIM_DATE") or "")[:10],
+                    "balance_yi": round(float(r.get("RZYE") or 0) / 1e8, 1),
+                    "buy_yi": round(float(r.get("RZMRE") or 0) / 1e8, 1),
+                })
+            except (TypeError, ValueError):
+                continue
+        rows.sort(key=lambda x: x["date"])
+        if len(rows) >= 2:
+            last, prev = rows[-1], rows[-2]
+            out.update(date=last["date"], balance_yi=last["balance_yi"],
+                       change_yi=round(last["balance_yi"] - prev["balance_yi"], 1),
+                       buy_yi=last["buy_yi"], rows=rows[-5:], source="eastmoney")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[margin] eastmoney fallback failed: {exc}", flush=True)
+    return out
+
+
 def fetch_margin_balance() -> dict:
-    """SSE margin financing balance (daily, T-1) with day-over-day change — leverage sentiment."""
+    """Margin financing balance (daily, T-1) with day-over-day change — leverage sentiment.
+
+    Primary: akshare SSE margin table. Fallback: Eastmoney datacenter RPTA_RZRQ_LSHJ,
+    which stays reachable when query.sse.com.cn is throttled from CI runners.
+    """
     out = {"rows": []}
     try:
         import akshare as ak
@@ -1103,28 +1142,29 @@ def fetch_margin_balance() -> dict:
         start = (now - timedelta(days=12)).strftime("%Y%m%d")
         end = now.strftime("%Y%m%d")
         df = ak.stock_margin_sse(start_date=start, end_date=end)
-        if df is None or len(df) == 0:
-            return out
-        col_date = [c for c in df.columns if "日期" in str(c)][0]
-        col_bal = [c for c in df.columns if "融资余额" in str(c)][0]
-        col_buy = [c for c in df.columns if "融资买入额" in str(c)][0]
-        rows = []
-        for _, r in df.iterrows():
-            try:
-                rows.append({"date": str(r[col_date]), "balance_yi": round(float(r[col_bal]) / 1e8, 1),
-                             "buy_yi": round(float(r[col_buy]) / 1e8, 1)})
-            except (TypeError, ValueError):
-                continue
-        rows.sort(key=lambda x: x["date"])
-        if len(rows) >= 2:
-            last, prev = rows[-1], rows[-2]
-            out["date"] = last["date"]
-            out["balance_yi"] = last["balance_yi"]
-            out["change_yi"] = round(last["balance_yi"] - prev["balance_yi"], 1)
-            out["buy_yi"] = last["buy_yi"]
-            out["rows"] = rows[-5:]
+        if df is not None and len(df):
+            col_date = [c for c in df.columns if "日期" in str(c)][0]
+            col_bal = [c for c in df.columns if "融资余额" in str(c)][0]
+            col_buy = [c for c in df.columns if "融资买入额" in str(c)][0]
+            rows = []
+            for _, r in df.iterrows():
+                try:
+                    rows.append({"date": str(r[col_date]), "balance_yi": round(float(r[col_bal]) / 1e8, 1),
+                                 "buy_yi": round(float(r[col_buy]) / 1e8, 1)})
+                except (TypeError, ValueError):
+                    continue
+            rows.sort(key=lambda x: x["date"])
+            if len(rows) >= 2:
+                last, prev = rows[-1], rows[-2]
+                out["date"] = last["date"]
+                out["balance_yi"] = last["balance_yi"]
+                out["change_yi"] = round(last["balance_yi"] - prev["balance_yi"], 1)
+                out["buy_yi"] = last["buy_yi"]
+                out["rows"] = rows[-5:]
     except Exception as exc:  # noqa: BLE001
-        print(f"[margin] failed: {exc}", flush=True)
+        print(f"[margin] akshare failed: {exc}", flush=True)
+    if not out.get("rows"):
+        out = _margin_from_eastmoney()
     return out
 
 
