@@ -9,8 +9,12 @@ This script:
 - skips if the same day+session was already sent (data/sector_brief/sent_slots.json)
 - if triggered early, waits until the exact Beijing target minute
 - if triggered late, it does NOT skip: it re-maps the session by current Beijing time
-  (before 11:30 -> premarket, 11:30-15:30 -> midday, after 15:30 -> evening) and sends,
-  so a delayed schedule trigger still produces a usable brief
+  (before 11:30 -> premarket, before 14:45 -> midday, before 20:00 -> postmarket,
+  after 20:00 -> evening) and sends, so a delayed schedule trigger still produces a
+  usable brief whose title matches the time it actually arrives.
+- a late trigger from 14:45 on is held until 15:05 CST and sent as postmarket (收盘)
+  when the wait fits the job timeout; otherwise it goes out as 午盘 before the close,
+  never as a stale "午盘" email arriving after close
 - an evening trigger that slips past midnight still sends yesterday's evening brief
   when yesterday was a trading day and its evening slot was not sent
 - runs main.py with the resolved session
@@ -82,11 +86,19 @@ def _is_trading_day(now: datetime) -> tuple[bool, str]:
 
 
 def _session_by_clock(now: datetime) -> str:
+    """Map the current Beijing clock to the session a report should carry.
+
+    The brief takes ~15 minutes to build, so a midday run must start early enough to
+    land before the 15:00 close; anything from 14:00 onwards is held until 15:05 and
+    sent as postmarket (收盘) so the title and data always match the delivery time.
+    """
     minute = now.hour * 60 + now.minute
     if minute < 11 * 60 + 30:
         return "premarket"
-    if minute < 15 * 60 + 30:
+    if minute < 14 * 60 + 45:
         return "midday"
+    if minute < 20 * 60:
+        return "postmarket"
     return "evening"
 
 
@@ -154,6 +166,28 @@ def main() -> int:
     if offset_min < 0:
         print(f"[slot] early by {-offset_min:.0f} min, waiting until {hh:02d}:{mm:02d} CST", flush=True)
         _sleep_until(target)
+
+    # A late trigger that fell into postmarket is held until the close data settles;
+    # the email then carries 收盘 and full-day numbers instead of a stale 午盘 title.
+    # If the wait would blow the workflow timeout, send it as 午盘 now (still before
+    # the close) instead of waiting an hour and getting cancelled.
+    if session == "postmarket":
+        close_ready = _now().replace(hour=15, minute=5, second=0, microsecond=0)
+        wait_min = (close_ready - _now()).total_seconds() / 60
+        if wait_min > 0:
+            if wait_min <= 20:
+                print(f"[slot] {_stamp()} waiting {wait_min:.0f} min until 15:05 CST for closing data", flush=True)
+                _sleep_until(close_ready)
+                sent = _load_sent()
+                if session in (sent.get(day) or []):
+                    print(f"[slot] {session} already sent today, skip", flush=True)
+                    return 0
+            else:
+                print(f"[slot] {_stamp()} close is {wait_min:.0f} min away, too long to wait -> send midday now (still before close)", flush=True)
+                session = "midday"
+                if session in (sent.get(day) or []):
+                    print(f"[slot] {session} already sent today, skip", flush=True)
+                    return 0
 
     print(f"[slot] {_stamp()} run {session}", flush=True)
     result = subprocess.run([sys.executable, "main.py", "--mode", "llm", "--session", session])

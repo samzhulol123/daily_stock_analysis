@@ -660,6 +660,12 @@ def build(options: dict | None = None) -> dict:
     # Override via options["session"] so a cron slot can force the intended slot (cron can run late).
     forced = (options.get("session") or "").strip().lower() or None
     minute = brief_time.hour * 60 + brief_time.minute
+    # A forced 午盘 whose generation would finish after the 15:00 close (the build takes
+    # ~15 minutes) must not be emailed with a 午盘 title and half-day numbers: upgrade
+    # it to 收盘 whenever the clock is already at/after 14:45.
+    if forced == "midday" and minute >= 14 * 60 + 45:
+        print(f"[build] forced midday at {brief_time.strftime('%H:%M')} -> postmarket (after close)", flush=True)
+        forced = "postmarket"
     if forced in ("premarket", "midday", "postmarket", "evening"):
         session = forced
     elif minute < 9 * 60 + 30:

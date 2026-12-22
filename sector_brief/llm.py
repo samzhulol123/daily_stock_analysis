@@ -888,19 +888,18 @@ FINAL_JUDGE_PROMPT = """你是首席策略官/终审裁判（第4轮·终审）�
 
 所有判断带数字与可观察阈值；禁止空话、禁止英文指标名；A股个股只在 05「个股观察」与 06「观察标的」出现。"""
 
-FACTCHECK_PROMPT = """你是事实核对与一致性审查员。你会看到刚写好的简报正文与原始数据JSON（含 technicals/indices/market/technicals 等）。你不重写全文，只输出需要修正的问题清单（纯文本要点，≤500字）：
+FACTCHECK_PROMPT = """你是事实核对与一致性审查员。你会看到刚写好的简报正文与原始数据JSON（已裁剪为核对所需字段）。你不重写全文，只输出问题清单，**总输出不超过 500 字，禁止复述正文、禁止逐段点评、禁止解释推理过程**。逐条只写：位置｜错误是什么｜应改成什么。
 
 检查项：
-1. 数字与原始数据是否一致（指数/板块涨跌、主力净额、ETF价位、均线、20日高点、涨停家数等）；列出错误处与正确值
-2. 是否出现不存在的板块/个股或链外个股；05/06 个股是否都来自 mainline_stocks/lowbuy_stocks 的候选池
-3. 结构是否完整：01 一句话结论/盘面与情绪/今日推演/操作清单/全局风险，02 昨日A股与外盘，03 重要大事，04 事件前瞻，05 主线博弈（每卡 数据/技术/资金/多头/空头/交锋/裁决/个股观察/风险），06 低吸布局（每块 逻辑/位置/持仓应对/观察标的/触发/失效/空间，标题带决策）
-4. 决策胶囊是否与裁决一致；06 是否用 ETF 价位而不是板块指数点位；是否出现英文指标名；06 里已跌破20日线或触发失效的板块是否给出了明确的减仓/止损价位与比例（不能只写"暂停/再谈"）；01 操作清单是否写清已持有者减仓动作与未持有者触发价
+1. 数字与原始数据是否一致（指数/板块涨跌、主力净额、ETF价位、均线、20日高点、涨停家数等）；只列确实对不上的
+2. 05/06 个股是否都来自候选池（mainline_stocks/lowbuy_stocks 的代码名单）；出现池外/编造的直接列出
+3. 结构：01 是否有 一句话结论/盘面与情绪/今日推演/操作清单/全局风险；05 每卡是否有 数据/技术/资金/多头/空头/交锋/裁决/个股观察/风险；06 每块是否有 逻辑/位置/持仓应对/观察标的/触发/失效/空间 且标题带决策
+4. 06 里已跌破20日线或触发失效的板块是否给了明确减仓/止损价位与比例（只写"暂停/再谈"算缺失）；01 操作清单是否写清已持有者减仓与未持有者触发；是否出现英文指标名
 
-输出格式：
-【必须修正】逐条（位置+错误+应改为）
-【建议修正】逐条
-若全部通过，输出"【通过】无需修正"。
-"""
+输出格式（只输出这两段，没有就省略）：
+【必须修正】位置｜错误｜应改为
+【建议修正】位置｜错误｜应改为
+若全部通过，只输出"【通过】无需修正"。"""
 
 REVISE_PROMPT = """你是简报主笔的修订助手。根据事实核对清单对简报正文做最小必要修正：只改被指出的错误/不一致处，保持原有结构、栏目编号与文风，不要扩写、不要删栏目。
 
@@ -1365,25 +1364,59 @@ def _distill_lesson(ctx: dict, cfg: dict, body: str, timeout: int) -> str:
         return ""
 
 
+def _factcheck_payload(ctx: dict) -> str:
+    """Compact data slice for the fact-checker: numbers it actually needs, not all 110k chars."""
+    full = sanitize_context(ctx)
+    keep = {
+        "date": full.get("date"), "board_date": full.get("board_date"),
+        "indices": full.get("indices"), "market": full.get("market"),
+        "amount_change": full.get("amount_change"),
+        "industries_top": full.get("industries_top"), "industries_bottom": full.get("industries_bottom"),
+        "industries_main_in": full.get("industries_main_in"), "industries_main_out": full.get("industries_main_out"),
+        "focus_concepts": full.get("focus_concepts"),
+        "technicals": full.get("technicals"),
+        "lowbuy_candidates": full.get("lowbuy_candidates"),
+        "lowbuy_etfs": full.get("lowbuy_etfs"),
+        "stock_techs": full.get("stock_techs"),
+        "flow_signals": full.get("flow_signals"),
+    }
+    return json.dumps(keep, ensure_ascii=False, separators=(",", ":"))
+
+
 def _factcheck_revise(body: str, ctx: dict, cfg: dict, data: str,
                       verdict: str, stock_block: str, timeout: int) -> str:
-    """Fact-check the drafted brief against raw data; revise minimally if issues exist."""
+    """Fact-check the drafted brief against raw data; revise minimally if issues exist.
+
+    Uses a trimmed data slice + hard 500-char output cap: the earlier full-JSON
+    prompt hit finish=length twice (12k tokens) and silently skipped fact-checking.
+    """
+    payload = _factcheck_payload(ctx)
+    user = (
+        "【核对用数据JSON】\n" + payload +
+        "\n\n【候选个股代码池（05/06 只能来自这里）】\n" +
+        json.dumps({"mainline_stocks": {k: [s.get("code") for s in v] for k, v in (ctx.get("mainline_stocks") or {}).items()},
+                    "lowbuy_stocks": {k: [s.get("code") for s in v] for k, v in (ctx.get("lowbuy_stocks") or {}).items()}},
+                   ensure_ascii=False) +
+        "\n\n【终审裁决摘要】\n" + str(verdict or "")[:3000] +
+        "\n\n【待核对简报正文】\n" + body)
+    report = ""
     try:
         report = _chat(cfg, [
             {"role": "system", "content": FACTCHECK_PROMPT},
-            {"role": "user", "content": (
-                "【原始数据JSON】\n" + data +
-                "\n\n【候选个股池（05/06 只能来自这里）】\n" +
-                json.dumps({"mainline_stocks": {k: [s.get("code") for s in v] for k, v in (ctx.get("mainline_stocks") or {}).items()},
-                            "lowbuy_stocks": {k: [s.get("code") for s in v] for k, v in (ctx.get("lowbuy_stocks") or {}).items()}},
-                           ensure_ascii=False) +
-                "\n\n【终审裁决摘要】\n" + str(verdict or "")[:6000] +
-                "\n\n【个股观察PK结果】\n" + str(stock_block or "")[:5000] +
-                "\n\n【待核对简报正文】\n" + body)},
-        ], max_tokens=6000, timeout=timeout, model=_role_model(cfg, "judge"), role="事实核对")
+            {"role": "user", "content": user},
+        ], max_tokens=8000, timeout=timeout, model=_role_model(cfg, "judge"), role="事实核对")
     except Exception as exc:  # noqa: BLE001
-        print(f"[llm] role 事实核对 failed: {exc}", flush=True)
-        return body
+        print(f"[llm] role 事实核对 failed: {exc} -> retry with 正文 only", flush=True)
+        try:
+            report = _chat(cfg, [
+                {"role": "system", "content": FACTCHECK_PROMPT},
+                {"role": "user", "content": ("【核对用数据JSON】\n" + payload +
+                                             "\n\n【待核对简报正文】\n" +
+                                             "\n\n".join(re.split(r"(?m)^(?=##\s)", body)[-3:]))},
+            ], max_tokens=6000, timeout=timeout, model=_role_model(cfg, "judge"), role="事实核对-重试")
+        except Exception as exc2:  # noqa: BLE001
+            print(f"[llm] role 事实核对 retry failed: {exc2}", flush=True)
+            return body
     if not report or "【通过】" in report or "无需修正" in report:
         return body
     if "【必须修正】" not in report and "【建议修正】" not in report:
@@ -1392,7 +1425,7 @@ def _factcheck_revise(body: str, ctx: dict, cfg: dict, data: str,
         revised = _chat(cfg, [
             {"role": "system", "content": REVISE_PROMPT},
             {"role": "user", "content": (
-                "【原始数据JSON（核对基准）】\n" + data +
+                "【核对用数据JSON（修改基准）】\n" + payload +
                 "\n\n【事实核对清单】\n" + report +
                 "\n\n【待修订简报正文】\n" + body)},
         ], max_tokens=24000, timeout=timeout, model=_role_model(cfg, "writer"), role="修订")
