@@ -853,15 +853,19 @@ def _ideal_holdings(lines: list[str]) -> str:
                     f'<div style="font-size:12px;line-height:1.6;color:#475569;margin-top:2px">'
                     f'{_sentiment_spans(_bold_boards(_dir_span(_inline(secondary))))}</div>'
                 )
-            # For 失效清单: bold board name prefix + action tag, then the action text
+            # For 失效清单: bold board name prefix + action tag, then the action text.
+            # Board names may carry a parenthesised price: "半导体设备ETF（588710，0.78<20日线0.807）：…"
             if key == "inval":
-                bm = re.match(r"^([^：:（(]{2,14})[：:]?\s*(.+)$", content)
+                bm = re.match(r"^([^：:（(]{2,14}(?:[A-Za-z0-9Ⅱ]+)?)\s*(?:[（(]([^）)]*)[）)])?\s*[：:]\s*(.+)$", content)
                 if bm:
                     board_name = bm.group(1).strip()
-                    rest_txt = bm.group(2).strip()
-                    content_html = (f'<strong style="color:#92400e">{html.escape(board_name)}</strong>　'
-                                    + _sentiment_spans(_bold_boards(_dir_span(_inline(rest_txt)))))
-                if re.search(r"减仓|减半|减\d成|止损|清仓|卖出|降仓", content):
+                    paren = bm.group(2).strip() if bm.group(2) else ""
+                    rest_txt = bm.group(3).strip()
+                    header = f'<strong style="color:#92400e">{html.escape(board_name)}</strong>'
+                    if paren:
+                        header += f' <span style="font-size:11.5px;color:#64748b">{html.escape(paren)}</span>'
+                    content_html = header + '　' + _sentiment_spans(_bold_boards(_dir_span(_inline(rest_txt))))
+                if re.search(r"减仓|减半|减\d+%|减\d成|止损|清仓|卖出|降仓", content):
                     content_html = ('<span style="display:inline-block;padding:1px 8px;border-radius:999px;'
                                     'font-size:11px;font-weight:800;color:#b91c1c;background:#fee2e2;margin-right:4px">'
                                     '必须减仓/止损</span>') + content_html
