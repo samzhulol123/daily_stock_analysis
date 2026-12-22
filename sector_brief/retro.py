@@ -78,7 +78,11 @@ def _parse_mainline(section: str) -> list[dict]:
         sm = re.search(r"状态\s*[:：]\s*([^｜|（(]+)", meta)
         if sm:
             state = sm.group(1).strip()
-        rows.append({"board": name, "decision": decision, "state": state})
+        branch = ""
+        bm = re.search(r"(?:子分支|分支)\s*[:：]\s*([^｜|（(]+)", meta)
+        if bm:
+            branch = bm.group(1).strip()
+        rows.append({"board": name, "decision": decision, "state": state, "branch": branch})
     return rows
 
 

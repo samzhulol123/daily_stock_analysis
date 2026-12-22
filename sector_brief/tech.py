@@ -39,6 +39,12 @@ THS_INDUSTRY = {
     "非白酒": "饮料制造", "调味发酵品Ⅱ": "食品加工制造", "休闲食品": "食品加工制造",
     "酒店餐饮": "旅游及酒店", "个护用品": "美容护理", "文娱用品": "家居用品", "渔业": "养殖业",
     "数字媒体": "文化传媒", "广告营销": "文化传媒", "出版": "文化传媒", "电视广播Ⅱ": "文化传媒",
+    # 大宗与资源线（08 大宗与资源）
+    "煤炭开采": "煤炭开采加工", "焦炭Ⅱ": "煤炭开采加工", "贵金属": "贵金属", "黄金概念": "贵金属",
+    "工业金属": "工业金属", "小金属": "小金属", "能源金属": "能源金属", "稀土永磁": "金属新材料",
+    "化学原料": "化学原料", "化学制品": "化学制品", "化学纤维": "化学纤维", "炼化及贸易": "石油加工贸易",
+    "油服工程": "油气开采及服务", "航运港口": "港口航运", "燃气Ⅱ": "燃气", "电力": "电力",
+    "电池": "电池", "光伏设备": "光伏设备",
 }
 
 # Concept names: THS concept board names (must match stock_board_concept_name_ths exactly).
@@ -311,7 +317,8 @@ def fetch_board_constituents(name: str, limit: int = 12) -> list[dict]:
 
 def attach_technicals(industries: list[dict], concepts: list[dict],
                       focus: list[dict] | None = None, consumers: list[dict] | None = None,
-                      limit: int = 48) -> dict[str, dict]:
+                      commodities: list[dict] | None = None,
+                      limit: int = 56) -> dict[str, dict]:
     """Compute technical summaries for the boards the brief is likely to discuss.
 
     Priority: focus concepts, consumer boards, top/bottom industry movers by price and
@@ -341,6 +348,8 @@ def attach_technicals(industries: list[dict], concepts: list[dict],
     add(sorted(ind_rows, key=lambda r: r.get("main", 0))[:6])
     add(focus or [])
     add(consumers or [])
+    # 08 大宗与资源 boards need technicals too (石油/黄金/煤炭/锂电等)
+    add(commodities or [])
     add(sorted(con_rows, key=lambda r: -r.get("main", 0))[:10])
     add(sorted(con_rows, key=lambda r: -r.get("pct", 0))[:10])
     add(sorted(con_rows, key=lambda r: r.get("pct", 0))[:6])

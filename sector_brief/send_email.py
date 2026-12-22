@@ -155,6 +155,7 @@ def _head_pills(raw: str) -> str:
     decision = ""
     states = []
     etf = ""
+    branch = ""
     for part in parts:
         part = part.strip()
         if part.startswith(("决策", "操作")):
@@ -164,6 +165,10 @@ def _head_pills(raw: str) -> str:
                 decision = dm.group(1)
         elif part.startswith("ETF"):
             etf = re.sub(r"^ETF\s*[:：]?\s*", "", part).strip()
+        elif part.startswith(("分支", "子分支")):
+            branch = re.sub(r"^(?:分支|子分支)\s*[:：]?\s*", "", part).strip()
+        elif part.startswith("子分支"):
+            branch = re.sub(r"^子分支\s*[:：]?\s*", "", part).strip()
         elif part.startswith(("状态", "类型")):
             states.append(re.sub(r"^(?:状态|类型)\s*[:：]?\s*", "", part).strip())
         else:
@@ -171,6 +176,11 @@ def _head_pills(raw: str) -> str:
     for st in states:
         if st:
             out.append(_pill(st))
+    if branch:
+        out.append(
+            '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700;'
+            'color:#1d4ed8;background:#dbeafe;margin:0 4px 0 0;white-space:nowrap">子分支·' + html.escape(branch) + '</span>'
+        )
     if decision:
         out.append(_decision_pill(decision))
     if etf:
@@ -287,6 +297,40 @@ def _callout(text: str, label: str = "今日定调", color: str = ACCENT) -> str
     )
 
 
+def _action_rows(items: list[str]) -> list[str]:
+    """Render the 01 操作清单 as one visual card per action, splitting stuffed paragraphs.
+
+    Models sometimes dump "半导体设备…；通信设备…；半导体…" into one bullet. Split on
+    top-level semicolons so each board gets its own row, and add a 「已持有 / 未持有 /
+    降仓」 tag so the reader can scan which side the action applies to.
+    """
+    out: list[str] = []
+    for raw in items:
+        for chunk in _split_inline_items(raw):
+            txt = chunk.strip()
+            if not txt:
+                continue
+            tag = ""
+            if re.search(r"^(?:已持有|持仓|持有者)", txt) or "已持有" in txt[:8]:
+                tag = ('<span style="display:inline-block;padding:1px 7px;border-radius:999px;font-size:10.5px;'
+                       'font-weight:800;color:#b45309;background:#fef3c7;margin-right:5px">已持有</span>')
+            elif re.search(r"^(?:未持有|空仓|新买|买入)", txt) or "未持有" in txt[:8]:
+                tag = ('<span style="display:inline-block;padding:1px 7px;border-radius:999px;font-size:10.5px;'
+                       'font-weight:800;color:#1d4ed8;background:#dbeafe;margin-right:5px">未持有</span>')
+            elif re.search(r"降仓|总仓|全线|开关", txt):
+                tag = ('<span style="display:inline-block;padding:1px 7px;border-radius:999px;font-size:10.5px;'
+                       'font-weight:800;color:#b91c1c;background:#fee2e2;margin-right:5px">降仓开关</span>')
+            # strip the leading "已持有者：" / "未持有者：" / "已持有科技链者：" prefix since it is now a tag
+            txt = re.sub(r"^(?:已持有|未持有|持仓|空仓|持有)者?[^：:]{0,8}[：:｜|]\s*", "", txt)
+            body_html = _sentiment_spans(_bold_boards(_dir_span(_inline(txt))))
+            out.append(
+                '<div style="margin:3px 15px;padding:7px 10px;background:#fff7ed;border-radius:6px;'
+                'border-left:3px solid #f97316">'
+                f'<div style="font-size:13px;line-height:1.65;color:#7c2d12">{tag}{body_html}</div></div>'
+            )
+    return out
+
+
 def _callout_section(lines: list[str]) -> str:
     """01 今日推演: 一句话结论 + 盘面与情绪 (bullets) + 今日推演 (cards) + 操作清单 + 全局风险."""
     concl = ""
@@ -361,11 +405,7 @@ def _callout_section(lines: list[str]) -> str:
         rows.append(tr)
     if blocks["actions"]:
         rows.append(block_head("今天操作清单", "#b91c1c"))
-        ar = "".join(
-            f'<div style="margin:3px 15px;padding:7px 10px;background:#fff7ed;border-radius:6px;border-left:3px solid #f97316">'
-            f'<div style="font-size:13px;line-height:1.65;color:#7c2d12">{_sentiment_spans(_bold_boards(_dir_span(_inline(x))))}</div></div>'
-            for x in blocks["actions"]
-        )
+        ar = "".join(_action_rows(blocks["actions"]))
         rows.append(ar)
     if blocks["global"]:
         rows.append(block_head("全局风险", DOWN))
@@ -444,14 +484,21 @@ def _mainline_debate(lines: list[str]) -> str:
             pill = _head_pills(m.group(1))
             head_text = head_text[:m.start()].strip()
         head_html = _inline(head_text.replace("**", "").strip())
+        # The copyable stock-screen prompt only belongs to a 决策：加仓 card.
+        allow_prompt = "加仓" in (m.group(1) if m else "")
 
         rows = []
+        screen_prompt = ""
         for it in cur_items:
             label = ""
             body = it
             mm = re.match(r"^([^：:]{1,6})[：:]\s*(.*)$", it)
             if mm:
                 label, body = mm.group(1), mm.group(2)
+            # 选股提示词 is rendered as a copy card at the bottom, not a normal row
+            if "选股提示词" in label or "选股提示词" in it[:8]:
+                screen_prompt = re.sub(r"^选股提示词\s*[:：]?\s*", "", body).strip()
+                continue
             joined = f"{label}:{body}"
             if "空头" in label:
                 fg, bg, bar = DOWN, "#f0fdf4", DOWN
@@ -482,10 +529,11 @@ def _mainline_debate(lines: list[str]) -> str:
                 + (f'　{body_html}' if body_html else "")
                 + '</div></div>'
             )
+        card_body = "".join(rows) + (_prompt_card(screen_prompt, head_text.replace("**", "").strip()) if allow_prompt else "")
         cards.append(
             '<div style="margin:10px 0;padding:10px 12px;border:1px solid #e2e8f0;border-radius:10px;background:#ffffff">'
             f'<div style="font-size:14px;font-weight:700;color:#0f172a;margin-bottom:6px">{head_html} {pill}</div>'
-            + "".join(rows) + '</div>'
+            + card_body + '</div>'
         )
         cur_title = None
         cur_items = []
@@ -568,7 +616,10 @@ def _lowbuy_cards(lines: list[str]) -> str:
             pill = _head_pills(m.group(1))
             head_text = head_text[:m.start()].strip()
         head_html = _inline(head_text.replace("**", "").strip())
+        allow_prompt = "加仓" in (m.group(1) if m else "")
         rows = []
+        screen_prompt = ""
+        tail_notes: list[str] = []
         # Render 持仓应对 first so a holder sees the sell/hold action before the thesis.
         ordered = sorted(cur_items, key=lambda x: 0 if re.match(r"^(?:持仓应对|已持有|应对)[：:]", x) else 1)
         for it in ordered:
@@ -576,6 +627,16 @@ def _lowbuy_cards(lines: list[str]) -> str:
             mm = re.match(r"^([^：:]{1,6})[：:]\s*(.*)$", it)
             if mm:
                 label, body = mm.group(1), mm.group(2)
+            # 淘汰说明 / 已持有上述… / 未纳入 等尾部段落不属于本卡，单独放到卡片后
+            if not mm and re.match(r"^(?:淘汰|不纳入|剔除|未纳入|已持有上述|备注|说明)", it):
+                tail_notes.append(it)
+                continue
+            if mm and any(k in label for k in ("淘汰", "不纳入", "剔除", "未纳入", "备注", "说明")):
+                tail_notes.append(body)
+                continue
+            if "选股提示词" in label or "选股提示词" in it[:8]:
+                screen_prompt = re.sub(r"^选股提示词\s*[:：]?\s*", "", body).strip()
+                continue
             if "触发" in label:
                 fg, bg, bar = "#1d4ed8", "#eff6ff", "#2563eb"
             elif "失效" in label:
@@ -608,11 +669,17 @@ def _lowbuy_cards(lines: list[str]) -> str:
                 f'<div style="font-size:13px;line-height:1.65;color:{TEXT}"><strong style="color:{fg}">{html.escape(label)}</strong>'
                 + (f'　{body_html}' if body_html else "") + '</div></div>'
             )
+        card_body = "".join(rows) + (_prompt_card(screen_prompt, head_text.replace("**", "").strip()) if allow_prompt else "")
         cards.append(
             '<div style="margin:10px 0;padding:10px 12px;border:1px solid #e2e8f0;border-radius:10px;background:#ffffff">'
             f'<div style="font-size:14px;font-weight:700;color:#0f172a;margin-bottom:6px">{head_html} {pill}</div>'
-            + "".join(rows) + '</div>'
+            + card_body + '</div>'
         )
+        for note in tail_notes:
+            cards.append(
+                '<div style="margin:6px 0;padding:8px 11px;background:#f5f3ff;border-radius:8px;border-left:3px solid #a78bfa">'
+                f'<div style="font-size:12.5px;line-height:1.65;color:#4c1d95">{_sentiment_spans(_bold_boards(_dir_span(_inline(note))))}</div></div>'
+            )
         cur_title = None
         cur_items = []
 
@@ -629,38 +696,116 @@ def _lowbuy_cards(lines: list[str]) -> str:
     return prefix + "".join(cards)
 
 
+def _split_inline_items(content: str) -> list[str]:
+    """Break one model paragraph into per-board lines when the model ignored the "one per line" rule.
+
+    Splits on '；' / ';' outside parentheses when each chunk looks like a board item
+    (starts with a short label followed by ：/（ or is at least 6 chars). Keeps short
+    details such as "ETF(0.78)已跌破20日线0.807" attached to their board.
+    """
+    text = (content or "").strip()
+    if not text:
+        return []
+    # If the text is already short or has no semicolons, keep as one row.
+    if "；" not in text and ";" not in text:
+        return [text]
+    # Split on full-width/half-width semicolons, but not inside brackets.
+    parts: list[str] = []
+    buf = ""
+    depth = 0
+    for ch in text:
+        if ch in "（(":
+            depth += 1
+        elif ch in "）)":
+            depth = max(0, depth - 1)
+        if ch in "；;" and depth == 0:
+            if buf.strip():
+                parts.append(buf.strip())
+            buf = ""
+        else:
+            buf += ch
+    if buf.strip():
+        parts.append(buf.strip())
+    parts = [p for p in parts if p]
+    return parts if len(parts) >= 2 else [text]
+
+
 def _ideal_holdings(lines: list[str]) -> str:
-    """Render 07 理想持仓: 总仓位 / 进攻仓 / 防守仓 / 失效清单 / 理想持仓表."""
+    """Render 07 理想持仓: 总仓位 / 进攻仓 / 防守仓 / 失效清单 / 理想持仓表.
+
+    Tolerant of models that omit the **bold** label or stuff several boards on one
+    line: bare labels (总仓位：...) are recognised too, and long 失效清单 paragraphs
+    are split into one row per board.
+    """
     if not lines:
         return ""
     clean = [l for l in lines if l.strip()]
     if not clean:
         return ""
-    groups = {"total": [], "attack": [], "defend": [], "inval": [], "table": []}
-    order: list[str] = []
-    cur = None
+    groups: dict[str, list[tuple[str, str]]] = {"total": [], "attack": [], "defend": [], "inval": [], "table": []}
+    lead: list[str] = []
+    cur: str | None = None
+
+    def classify(head: str) -> str | None:
+        # 总述 / 仓位基调 is the lead paragraph, not a group; handle it before classify.
+        if any(k in head for k in ("总述", "基调")):
+            return None
+        if any(k in head for k in ("总仓位", "仓位上限")):
+            return "total"
+        if "进攻仓" in head:
+            return "attack"
+        if "防守仓" in head:
+            return "defend"
+        if "失效" in head:
+            return "inval"
+        if "理想持仓表" in head or "持仓表" in head:
+            return "table"
+        return None
+
     for l in clean:
         txt = l.strip()
         m = re.match(r"^\*\*(.+?)\*\*\s*[:：]?\s*(.*)$", txt)
-        head, rest = (m.group(1), m.group(2)) if m else ("", txt)
-        if any(k in head for k in ("总仓位", "仓位上限")):
-            cur = "total"
-        elif "进攻" in head:
-            cur = "attack"
-        elif "防守" in head or "现金" in head:
-            cur = "defend"
-        elif "失效" in head:
-            cur = "inval"
-        elif "理想持仓表" in head or "持仓表" in head:
-            cur = "table"
-        if cur is None:
-            cur = "total"
-            order.append(cur)
-        if cur not in order:
-            order.append(cur)
-        # Preserve the label text inside the row; drop the leading **label** prefix
-        content = (rest if rest else txt).replace("**", "").strip()
-        if content:
+        if m:
+            head, rest = m.group(1).strip(), m.group(2).strip()
+            # "**总述**：..." / "**仓位基调**：..." is the lead, not a group
+            if any(k in head for k in ("总述", "基调")):
+                lead.append(rest.replace("**", "").strip() or txt.replace("**", "").strip())
+                continue
+        else:
+            # Bare label: "总仓位：..." / "进攻仓（右侧）：..." / "失效清单：..." / "理想持仓表（文字行）："
+            m2 = re.match(r"^([^：:\n]{2,16})\s*[:：]\s*(.*)$", txt)
+            if m2 and any(k in m2.group(1) for k in ("总述", "基调")):
+                lead.append((m2.group(1) + "：" + m2.group(2)).replace("**", "").strip())
+                continue
+            if m2 and "持仓表" in m2.group(1):
+                # "理想持仓表（文字行）：" — the label itself is the table header
+                head, rest = m2.group(1).strip(), ""
+            elif m2 and classify(m2.group(1)):
+                head, rest = m2.group(1).strip(), m2.group(2).strip()
+            else:
+                head, rest = "", txt
+        key = classify(head)
+        if key:
+            cur = key
+            content = rest.replace("**", "").strip()
+            if not content:
+                continue
+        elif cur is None:
+            # Text before the first recognised label is the lead 总述
+            lead.append(txt.replace("**", "").strip())
+            continue
+        else:
+            content = txt.replace("**", "").strip()
+        if not content:
+            continue
+        if cur == "inval":
+            for part in _split_inline_items(content):
+                groups[cur].append(("", part))
+        elif cur == "table":
+            # each row: strip leading bullet / label colon form
+            content = re.sub(r"^[-*]\s*", "", content)
+            groups[cur].append(("", content))
+        else:
             groups[cur].append((head, content))
 
     palette = {
@@ -671,6 +816,12 @@ def _ideal_holdings(lines: list[str]) -> str:
         "table": ("#334155", "#f8fafc", "#64748b", "理想持仓表"),
     }
     blocks = []
+    if lead:
+        blocks.append(
+            '<div style="margin:6px 0 8px;padding:10px 12px;background:#ecfdf5;border-left:4px solid #0d9488;border-radius:6px">'
+            f'<div style="font-size:12px;font-weight:700;color:#0f766e;margin-bottom:2px">仓位基调</div>'
+            f'<div style="font-size:13.5px;line-height:1.65;color:#115e59">{_sentiment_spans(_bold_boards(_dir_span(_inline(" ".join(lead)))))}</div></div>'
+        )
     for key in ("total", "attack", "defend", "inval", "table"):
         items = groups.get(key) or []
         if not items:
@@ -678,10 +829,30 @@ def _ideal_holdings(lines: list[str]) -> str:
         fg, bg, bar, title = palette[key]
         rows = []
         for head, content in items:
-            content_html = _sentiment_spans(_bold_boards(_dir_span(_inline(content))))
+            # For 总仓 / 进攻 / 防守, split "核心结论；依据/操作" into a bold headline
+            # line + a smaller secondary line so the reader sees the number first.
+            secondary = ""
+            main_txt = content
+            if key in ("total", "attack", "defend") and "；" in content:
+                first, _, rest = content.partition("；")
+                if len(first.strip()) >= 6:
+                    main_txt = first.strip()
+                    secondary = rest.strip()
+            content_html = _sentiment_spans(_bold_boards(_dir_span(_inline(main_txt))))
+            if secondary:
+                content_html += (
+                    f'<div style="font-size:12px;line-height:1.6;color:#475569;margin-top:2px">'
+                    f'{_sentiment_spans(_bold_boards(_dir_span(_inline(secondary))))}</div>'
+                )
+            # For 失效清单: bold board name prefix + action tag, then the action text
             if key == "inval":
-                # Tag reduce/stop actions red so they stand out
-                if re.search(r"减仓|止损|清仓|卖出", content):
+                bm = re.match(r"^([^：:（(]{2,14})[：:]?\s*(.+)$", content)
+                if bm:
+                    board_name = bm.group(1).strip()
+                    rest_txt = bm.group(2).strip()
+                    content_html = (f'<strong style="color:#92400e">{html.escape(board_name)}</strong>　'
+                                    + _sentiment_spans(_bold_boards(_dir_span(_inline(rest_txt)))))
+                if re.search(r"减仓|减半|减\d成|止损|清仓|卖出|降仓", content):
                     content_html = ('<span style="display:inline-block;padding:1px 8px;border-radius:999px;'
                                     'font-size:11px;font-weight:800;color:#b91c1c;background:#fee2e2;margin-right:4px">'
                                     '必须减仓/止损</span>') + content_html
@@ -689,6 +860,20 @@ def _ideal_holdings(lines: list[str]) -> str:
                     content_html = ('<span style="display:inline-block;padding:1px 8px;border-radius:999px;'
                                     'font-size:11px;font-weight:800;color:#1d4ed8;background:#dbeafe;margin-right:4px">'
                                     '继续持有</span>') + content_html
+                elif re.search(r"涨停股不追|不追", content):
+                    content_html = ('<span style="display:inline-block;padding:1px 8px;border-radius:999px;'
+                                    'font-size:11px;font-weight:800;color:#047857;background:#d1fae5;margin-right:4px">'
+                                    '不追</span>') + content_html
+            elif key == "table":
+                # highlight the position size "X成" and the decision
+                mm = re.match(r"^([^：:]{2,10})[：:]\s*(.+)$", content)
+                if mm:
+                    cat, rest = mm.group(1), mm.group(2)
+                    content_html = (f'<span style="display:inline-block;padding:1px 7px;border-radius:4px;'
+                                    f'font-size:11px;font-weight:700;color:#334155;background:#e2e8f0;margin-right:5px">{html.escape(cat)}</span>'
+                                    + _sentiment_spans(_bold_boards(_dir_span(_inline(rest)))))
+                else:
+                    content_html = _sentiment_spans(_bold_boards(_dir_span(_inline(content))))
             rows.append(
                 f'<div style="margin:4px 0;padding:6px 10px;background:{bg};border-radius:6px;border-left:3px solid {bar}">'
                 f'<div style="font-size:13px;line-height:1.65;color:{TEXT}">{content_html}</div></div>'
@@ -699,6 +884,54 @@ def _ideal_holdings(lines: list[str]) -> str:
             + "".join(rows) + '</div>'
         )
     return "".join(blocks)
+
+
+def _commodity_section(lines: list[str]) -> str:
+    """Render 08 大宗与资源: 结论 + 3~5 个品种行 + 对科技主线的抽血/共振."""
+    if not lines:
+        return ""
+    clean = [l for l in lines if l.strip()]
+    if not clean:
+        return ""
+    # Group: a lead sentence, then widget rows (each row = one 品种 line), then notes.
+    rows: list[str] = []
+    lead: list[str] = []
+    for l in clean:
+        txt = l.strip()
+        if re.match(r"^(?:结论|总述)[：:]", txt):
+            lead.append(txt)
+        else:
+            rows.append(txt)
+    out = []
+    if lead:
+        lead_txt = " ".join(re.sub(r"^(?:结论|总述)[：:]\s*", "", x) for x in lead)
+        out.append(
+            '<div style="margin:6px 0 8px;padding:9px 12px;background:#fffbeb;border-left:4px solid #d97706;border-radius:6px">'
+            f'<div style="font-size:12px;font-weight:700;color:#92400e;margin-bottom:2px">大宗在交易什么</div>'
+            f'<div style="font-size:13px;line-height:1.65;color:#78350f">{_sentiment_spans(_bold_boards(_dir_span(_inline(lead_txt))))}</div></div>'
+        )
+    for r in rows:
+        txt = r.replace("**", "")
+        head, body = "", txt
+        m = re.match(r"^([^：:]{2,20})[：:]\s*(.+)$", txt)
+        if m:
+            head, body = m.group(1).strip(), m.group(2).strip()
+        body_html = _sentiment_spans(_bold_boards(_dir_span(_inline(body))))
+        # "能不能跟" verdict chips: 能跟/可观察/等回踩/不追/脉冲/不参与
+        chip = ""
+        if re.search(r"不追|不参与|脉冲|只是避险|不能跟|别追", body):
+            chip = '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:800;color:#047857;background:#d1fae5;margin-right:4px">不追/不参与</span>'
+        elif re.search(r"等回踩|回踩|观察|轻仓|试", body):
+            chip = '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:800;color:#92400e;background:#fef3c7;margin-right:4px">等回踩/观察</span>'
+        elif re.search(r"能跟|可跟|趋势|做多|加仓|低吸", body):
+            chip = '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:800;color:#b91c1c;background:#fee2e2;margin-right:4px">可跟/等触发</span>'
+        head_html = f'<strong style="color:#92400e">{_inline(head)}</strong>　' if head else ""
+        rows_html = (
+            f'<div style="margin:4px 0;padding:7px 10px;background:#fffbf2;border-radius:6px;border-left:3px solid #f59e0b">'
+            f'<div style="font-size:13px;line-height:1.65;color:{TEXT}">{head_html}{chip}{body_html}</div></div>'
+        )
+        out.append(rows_html)
+    return "".join(out)
 
 
 def _mainline_card(item: str) -> str:
@@ -721,6 +954,34 @@ def _mainline_card(item: str) -> str:
     tone = _tone(item)
     bar = {"up": UP, "down": DOWN, "flat": "#cbd5e1"}[tone]
     return f'<div style="margin:6px 0;padding:8px 11px;background:#f8fafc;border-radius:8px;border-left:3px solid {bar}"><div style="font-size:13.5px;line-height:1.65;color:{TEXT}">{_inline(item)}</div></div>'
+
+
+def _prompt_card(prompt: str, board: str) -> str:
+    """Copyable stock-screening prompt card shown under a 决策：加仓 board.
+
+    Email clients strip <script>, so copying is done with a tiny inline onclick on a
+    hidden textarea (works in QQ Mail web/app when scripts are allowed) plus the text
+    itself displayed in a <pre> that can be selected manually when JS is blocked.
+    """
+    text = (prompt or "").strip()
+    if not text:
+        return ""
+    esc = html.escape(text)
+    esc_attr = html.escape(text, quote=True)
+    return (
+        '<div style="margin:8px 0 2px;padding:10px 12px;border:1px dashed #b91c1c;border-radius:8px;background:#fff7f7">'
+        '<div style="font-size:11.5px;font-weight:800;color:#b91c1c;letter-spacing:.04em;margin-bottom:4px">'
+        f'选股提示词 · {html.escape(board)}（可直接复制到任意 AI）'
+        '<button type="button" onclick="var t=this.parentNode.parentNode.querySelector(\'.cp-prompt\');'
+        'if(t){t.select();try{document.execCommand(\'copy\')}catch(e){};var b=this;b.textContent=\'已复制\';'
+        'setTimeout(function(){b.textContent=\'复制\'},1200)}" '
+        'style="margin-left:6px;padding:2px 9px;border:1px solid #b91c1c;border-radius:999px;background:#fff;'
+        'color:#b91c1c;font-size:11px;font-weight:700;cursor:pointer">复制</button>'
+        '</div>'
+        f'<pre class="cp-prompt" style="margin:0;white-space:pre-wrap;word-break:break-all;font-size:12px;'
+        f'line-height:1.6;color:#334155;font-family:inherit;background:#fff;border-radius:6px;padding:7px 9px">{esc}</pre>'
+        '</div>'
+    )
 
 
 def _strip_bullet(line: str) -> str:
@@ -916,6 +1177,9 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
         elif "理想持仓" in title or "理想仓位" in title:
             badge = ('<span style="display:inline-block;margin-left:6px;padding:1px 8px;border-radius:999px;'
                      'background:#ecfdf5;color:#047857;font-size:11px;font-weight:700;vertical-align:middle">仓位·纪律</span>')
+        elif "大宗" in title:
+            badge = ('<span style="display:inline-block;margin-left:6px;padding:1px 8px;border-radius:999px;'
+                     'background:#fffbeb;color:#b45309;font-size:11px;font-weight:700;vertical-align:middle">资源·轮动</span>')
         title = re.sub(r"\s*[（(][^）)]*[）)]\s*$", "", title).strip()
         out = _section_head(num, title, badge=badge)
         clean = [_strip_bullet(l) for l in lines]
@@ -939,12 +1203,12 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
             for l in lines:
                 if l.startswith("__SUB__"):
                     if cur_sub is not None and re.search(r"决策\s*[:：]\s*减仓", cur_sub):
-                        reduce_heads.append(cur_sub)
+                        reduce_heads.append(cur_sub[len("__SUB__"):].strip())
                         cur_sub, cur_items = None, []
                     elif cur_sub is not None:
                         kept.append(cur_sub)
                         kept.extend(cur_items)
-                    cur_sub, cur_items = l[7:].strip(), []
+                    cur_sub, cur_items = l, []
                 elif l.startswith("__FORECAST__"):
                     kept.append(l)
                 elif cur_sub is not None:
@@ -953,7 +1217,7 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
                     kept.append(l)
             if cur_sub is not None:
                 if re.search(r"决策\s*[:：]\s*减仓", cur_sub):
-                    reduce_heads.append(cur_sub)
+                    reduce_heads.append(cur_sub[len("__SUB__"):].strip())
                 else:
                     kept.append(cur_sub)
                     kept.extend(cur_items)
@@ -971,6 +1235,11 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
                       '今天的理想仓位结构：总仓位上限、进攻/防守/现金比例、已触发失效的减仓清单。</div>')
             raw_lines = [_strip_bullet(l) if not (l.startswith("__SUB__") or l.startswith("__FORECAST__")) else l for l in lines]
             return out + legend + _ideal_holdings(raw_lines)
+        if "大宗" in title or title in ("资源与大宗", "大宗资源"):
+            legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
+                      '石油/黄金/锂电资源等大宗与资源：只看位置与资金，不与科技主线抢位置；每行末尾给"能不能跟"。</div>')
+            raw_lines = [_strip_bullet(l) if not (l.startswith("__SUB__") or l.startswith("__FORECAST__")) else l for l in lines]
+            return out + legend + _commodity_section(raw_lines)
         if title == "隔夜外盘":
             return out + _data_rows(clean)
         if title == "政策与消息面":

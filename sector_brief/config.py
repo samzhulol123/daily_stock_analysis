@@ -36,6 +36,33 @@ CONSUMER_KEYWORDS = (
     "汽车整车", "新能源车", "跨境电商", "直播",
 )
 
+# Resource / commodity boards: oil, coal, gold, base & minor metals, lithium, steel, chemicals.
+# Always reported as a dedicated block (08 大宗与资源) so commodity moves are never missed.
+COMMODITY_KEYWORDS = (
+    "石油", "油气", "炼化", "油服", "煤炭", "焦炭", "贵金属", "黄金", "白银", "工业金属", "铜", "铝", "铅锌",
+    "小金属", "稀土", "能源金属", "锂", "钴", "镍", "钨", "钼", "锑", "锡", "镁", "钛", "钢铁", "特钢", "普钢",
+    "冶钢", "化学原料", "化学制品", "化学纤维", "化工", "磷", "氟", "纯碱", "烧碱", "钛白粉", "橡胶", "塑料",
+    "航运", "油运", "天然气", "燃气", "水泥", "玻璃", "造纸", "稀有", "稀缺资源", "铜概念", "铝概念", "黄金概念",
+    "白银概念", "锂矿", "盐湖提锂", "磷酸铁锂", "煤化工", "油改", "镍概念", "钴概念", "稀土永磁", "有色",
+)
+
+# Major-tech sub-branches for 05 主线: a real mainline (主线) has to sit on one of these
+# or on a clearly-scaled growth theme; satellite sectors (电力/小金属/银行) are 轮动/附属,
+# not mainlines.
+TECH_SECTORS = (
+    "半导体", "芯片", "存储", "HBM", "光模块", "CPO", "光通信", "通信设备", "元件", "PCB", "消费电子",
+    "光学光电子", "电子化学品", "计算机设备", "IT服务", "软件开发", "软件", "AI应用", "人工智能", "AIGC",
+    "算力", "数据中心", "液冷", "人形机器人", "机器人", "自动化设备", "电机", "游戏", "传媒", "影视",
+    "军工", "航天", "卫星", "低空经济", "医药", "创新药", "医疗器械", "医疗服务", "电池", "光伏", "储能",
+)
+
+# Satellite / derivative boards that are never the mainline on their own: they move
+# with AI capex or rotation, not as the core narrative.
+SATELLITE_SECTORS = (
+    "电力", "小金属", "银行", "保险", "证券", "红利", "煤炭", "航运", "建筑", "水泥",
+    "房地产", "钢铁", "石化", "炼化", "燃气", "公用",
+)
+
 
 def _load_file() -> dict:
     if CONFIG_PATH.exists():

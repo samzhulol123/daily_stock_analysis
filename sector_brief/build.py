@@ -105,6 +105,147 @@ def consumer_boards(industries: list[dict], concepts: list[dict]) -> list[dict]:
     return out[:20]
 
 
+# The three commodity buckets the user wants every day (石油 / 黄金 / 锂电资源);
+# if ranking by pct drops them out, the top member of each bucket is still kept.
+_COMMODITY_BUCKETS = {
+    "石油": ("石油", "炼化", "油服", "油气", "油改"),
+    "黄金": ("黄金", "贵金属", "白银"),
+    "锂电": ("能源金属", "锂", "钴", "镍", "稀土", "小金属", "盐湖提锂", "磷酸铁锂"),
+}
+
+
+def commodity_boards(industries: list[dict], concepts: list[dict], limit: int = 16) -> list[dict]:
+    """Resource / commodity boards (oil, coal, gold, metals, lithium, steel, chemicals).
+
+    Both industry and concept boards are kept, ranked by today's move, with the
+    money-flow fields the model needs to tell real rotation from one-day noise.
+    Guarantees at least one row for 石油 / 黄金 / 锂电资源 each so 08 never omits them.
+    """
+    import config as _cfg
+    kws = _cfg.COMMODITY_KEYWORDS
+    seen, out = set(), []
+    pool = sorted(industries, key=lambda r: -(r.get("pct") or 0)) + sorted(concepts, key=lambda r: -(r.get("pct") or 0))
+    for row in pool:
+        name = row.get("name") or ""
+        if name in seen or not any(k in name for k in kws):
+            continue
+        seen.add(name)
+        out.append({k: row.get(k) for k in ("name", "pct", "pct5", "pct20", "main", "main5", "main20",
+                                            "up", "total", "leader") if k in row})
+        if len(out) >= limit:
+            break
+    chosen = {r["name"] for r in out}
+    # Backfill each mandatory bucket if it was crowded out by other movers.
+    for bucket, keys in _COMMODITY_BUCKETS.items():
+        if any(any(k in n for k in keys) for n in chosen):
+            continue
+        for row in pool:
+            name = row.get("name") or ""
+            if name in chosen or not any(k in name for k in keys):
+                continue
+            slim = {k: row.get(k) for k in ("name", "pct", "pct5", "pct20", "main", "main5", "main20",
+                                            "up", "total", "leader") if k in row}
+            out.append(slim)
+            chosen.add(name)
+            break
+    return out[:limit + 3]
+
+
+_MAINLINE_TECH_HINTS = (
+    "半导体", "芯片", "存储", "光模块", "通信设备", "元件", "消费电子", "PCB", "光学光电子", "软件",
+    "IT服务", "计算机设备", "AI应用", "人工智能", "AIGC", "算力", "液冷", "机器人", "自动化设备",
+    "游戏", "传媒", "影视", "军工", "航天", "创新药", "医疗器械", "医疗服务", "电池", "光伏", "储能",
+    "电子化学品", "减速器", "执行器", "丝杠", "灵巧手", "传感器", "工业母机", "光刻", "先进封装",
+)
+_MAINLINE_SATELLITE_HINTS = (
+    "电力", "小金属", "银行", "保险", "证券", "煤炭", "航运", "钢铁", "水泥", "建筑", "房地产", "燃气",
+    "炼化", "公用", "港口", "公路", "环保", "公用事业", "城商", "农商", "国有大型", "股份制",
+)
+_CONSUMER_KIND_HINTS = (
+    "白酒", "食品", "饮料", "啤酒", "乳", "零食", "餐饮", "酒店", "旅游", "免税", "零售", "百货", "家电",
+    "家居", "纺织", "服装", "化妆", "美容", "宠物", "教育", "养殖", "种植", "饲料", "渔业", "汽车整车",
+    "乘用车", "商用车", "汽车零部件", "电商", "消费", "调味", "预制菜", "文娱", "饰品",
+)
+
+
+def mainline_eligible(row: dict) -> dict:
+    """Classify a board's mainline eligibility: 大科技子分支 / 消费 / 大宗资源 / 卫星轮动 / 其他.
+
+    The user's thesis: a real mainline must be a major-tech branch (半导体、机器人、PCB、
+    光模块/CPO…) or a strong consumer direction; AI-satellite sectors (电力、小金属、银行)
+    and pure commodity rotation are not mainlines, even when they lead the daily gainers.
+    """
+    name = row.get("name") or ""
+    sat = next((k for k in _MAINLINE_SATELLITE_HINTS if k in name), None)
+    tech = next((k for k in _MAINLINE_TECH_HINTS if k in name), None)
+    cons = next((k for k in _CONSUMER_KIND_HINTS if k in name), None)
+    comm = any(k in name for k in config.COMMODITY_KEYWORDS)
+    if sat:
+        kind = "卫星轮动"
+    elif tech:
+        kind = "大科技子分支"
+    elif cons:
+        kind = "消费"
+    elif comm:
+        kind = "大宗资源"
+    else:
+        kind = "其他"
+    reasons = []
+    pct = row.get("pct") or 0
+    main = row.get("main") or 0
+    main5 = row.get("main5") or 0
+    main20 = row.get("main20") or 0
+    up, total = row.get("up"), row.get("total")
+    if pct > 1.2:
+        reasons.append("涨幅居前")
+    if main > 8:
+        reasons.append("主力流入")
+    if main5 > 0 and main20 > 0:
+        reasons.append("5/20日同向")
+    if up and total and total > 0 and up / total >= 0.5:
+        reasons.append("家数过半")
+    # Only 大科技子分支 (primary) and 消费 (secondary) can be a mainline candidate;
+    # a single reason or a big outflow is not enough.
+    eligible = kind in ("大科技子分支", "消费") and len(reasons) >= 2 and main > -20
+    if eligible:
+        tier = "主线候选"
+    elif kind in ("大科技子分支", "消费"):
+        tier = "观察"
+    else:
+        tier = "非主线"
+    return {
+        "name": name, "kind": kind, "reasons": reasons, "eligible": eligible, "tier": tier,
+        "pct": pct, "main": main, "main5": main5, "main20": main20,
+        "up": up, "total": total,
+    }
+
+
+def mainline_board_rows(industries: list[dict], concepts: list[dict], limit: int = 24) -> list[dict]:
+    """Rank the day's tech / consumer boards and tag mainline eligibility for 05.
+
+    Concepts (811) vastly outnumber industries (124), so rank each eligibility class
+    separately: tech branches first, then consumer, then a few 非主线 rows so the
+    reader can see what was excluded (电力/小金属/银行 etc.) and why.
+    """
+    rows = {r["name"]: r for r in industries + concepts}
+    scored = sorted(rows.values(), key=lambda r: -((r.get("pct") or 0) * 2 + (r.get("main") or 0) / 5))
+    tech, cons, others = [], [], []
+    for r in scored:
+        info = mainline_eligible(r)
+        if info["kind"] == "大科技子分支":
+            tech.append(info)
+        elif info["kind"] == "消费":
+            cons.append(info)
+        elif info["kind"] in ("卫星轮动", "大宗资源"):
+            others.append(info)
+    # tech: eligible first (by score), then watch list; consumer: eligible first; others: top few
+    tech.sort(key=lambda x: (not x["eligible"], -((x["pct"] or 0) * 2 + (x["main"] or 0) / 5)))
+    cons.sort(key=lambda x: (not x["eligible"], -((x["pct"] or 0) * 2 + (x["main"] or 0) / 5)))
+    others.sort(key=lambda x: -((x["pct"] or 0) * 2 + (x["main"] or 0) / 5))
+    out = tech[:14] + cons[:6] + others[:4]
+    return out[:limit]
+
+
 def tag_news(items: list[dict]) -> list[dict]:
     tagged = []
     for item in items:
@@ -464,13 +605,15 @@ def build(options: dict | None = None) -> dict:
     missing_focus = [n for n in focus_names if n not in concept_lookup]
     consumers = consumer_boards(industries, [r for r in concepts if not is_junk_board(r["name"])])
     regionals = regional_boards(concepts)
+    commodities = commodity_boards(industries, [r for r in concepts if not is_junk_board(r["name"])])
+    mainline_rank = mainline_board_rows(industries, [r for r in concepts if not is_junk_board(r["name"])])
 
     # Technical layer: MA / Bollinger / drawdown / volume ratio for tech + consumer boards.
     technicals = {}
     if not options.get("no_tech"):
         try:
             technicals = tech.attach_technicals(industries, [r for r in concepts if not is_junk_board(r["name"])],
-                                                focus=focus, consumers=consumers, limit=48)
+                                                focus=focus, consumers=consumers, commodities=commodities, limit=56)
         except Exception as exc:  # noqa: BLE001
             errors.append(f"tech: {exc}")
 
@@ -569,7 +712,13 @@ def build(options: dict | None = None) -> dict:
     # Mainline boards (for 05 主线博弈 stock picks): top movers by price and main money.
     mainline_stocks: dict[str, list[dict]] = {}
     try:
+        # Prefer the eligible 大科技子分支 from mainline_rank, then other tech movers.
+        eligible_names = [r["name"] for r in mainline_rank if r.get("eligible")]
         scored = []
+        for r in industries + clean_concepts:
+            nm = r.get("name") or ""
+            if nm in eligible_names:
+                scored.append((1000 + (r.get("pct") or 0) * 2 + (r.get("main") or 0) / 5, r))
         for r in industries + [x for x in clean_concepts if any(k in x["name"] for k in ("软件", "AI", "传媒", "游戏", "存储", "半导体", "光模块", "通信设备", "算力", "元件", "消费电子", "机器人", "电池", "光伏", "汽车零部件"))][:120]:
             pct = r.get("pct") or 0
             main = r.get("main") or 0
@@ -716,6 +865,8 @@ def build(options: dict | None = None) -> dict:
         "focus_concepts": focus,
         "consumer_boards": consumers,
         "regional_boards": regionals,
+        "commodity_boards": commodities,
+        "mainline_rank": mainline_rank,
         "all_concepts": clean_concepts,
         "news": tagged,
         "diff": diff,
