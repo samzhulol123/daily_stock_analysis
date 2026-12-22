@@ -1463,7 +1463,44 @@ def _finalize_headline(body: str, ctx: dict, cfg: dict, data: str, timeout: int)
     call = re.sub(r"^#\s+.*\n?", "", call).strip()
     if call and not call.startswith("##"):
         call = "## 01 今日定调\n" + call
+    # Deterministic safety net: if the editor dropped 操作清单, synthesise it from 05/06
+    # decisions so a holder is never left with only "暂停/再谈".
+    if not re.search(r"(?m)^\**\s*(?:操作清单|今日操作|持仓动作)", call):
+        fallback = _build_action_list(rest.split("## 05")[-1] if "## 05" in rest else rest)
+        if fallback:
+            block = "**操作清单**\n" + "\n".join(f"- {x}" for x in fallback)
+            risk_at = call.find("**全局风险**")
+            call = (call[:risk_at].rstrip() + "\n" + block + "\n" + call[risk_at:]) if risk_at > 0 else (call.rstrip() + "\n" + block)
     return (header + "\n\n" if header else "") + call + "\n\n" + rest + "\n"
+
+
+def _build_action_list(tail: str) -> list[str]:
+    """Synthesise actionable lines from 05 主线决策 and 06 低吸标题/持仓应对."""
+    lines: list[str] = []
+    for m in re.finditer(r"(?m)^###\s*\**([^（(\n*]+?)\**\s*[（(]([^）)\n]*)[）)]", tail or ""):
+        board = _plain_name(m.group(1))
+        meta = m.group(2)
+        if not board:
+            continue
+        dm = re.search(r"(?:决策|操作)\s*[:：]\s*(加仓|减仓|观望|低吸)", meta)
+        if not dm:
+            continue
+        dec = dm.group(1)
+        if dec == "减仓":
+            lines.append(f"已持有者：**{board} 减仓/止损**（已触发失效的按卡内价位止损，反抽减仓）")
+        elif dec == "加仓":
+            lines.append(f"未持有者：**{board}** 按卡内触发价分批低吸")
+        elif dec == "观望":
+            lines.append(f"未持有者：**{board}** 暂不追高，等卡内触发价；已持有者按卡内失效位止损")
+    out: list[str] = []
+    for x in lines:
+        if x not in out:
+            out.append(x)
+    return out[:4]
+
+
+def _plain_name(name: str) -> str:
+    return re.sub(r"[*\s]", "", str(name or ""))
 
 
 def template_report(ctx: dict) -> str:
