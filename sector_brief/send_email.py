@@ -288,9 +288,9 @@ def _callout(text: str, label: str = "今日定调", color: str = ACCENT) -> str
 
 
 def _callout_section(lines: list[str]) -> str:
-    """01 今日推演: 一句话结论 + 盘面与情绪 (bullets) + 今日推演 (cards) + 全局风险 (bullets)."""
+    """01 今日推演: 一句话结论 + 盘面与情绪 (bullets) + 今日推演 (cards) + 操作清单 + 全局风险."""
     concl = ""
-    blocks = {"board": [], "trends": [], "global": []}
+    blocks = {"board": [], "trends": [], "actions": [], "global": []}
     cur = None
     for l in lines:
         txt = l.replace("**", "").strip()
@@ -311,6 +311,12 @@ def _callout_section(lines: list[str]) -> str:
             rest = re.sub(r"^今日推演\s*[:：]?\s*", "", rest).strip()
             if rest:
                 blocks["trends"].append(rest)
+        elif txt.startswith(("操作清单", "今日操作", "持仓动作")):
+            cur = "actions"
+            rest = re.sub(r"^(?:操作清单|今日操作|持仓动作)\s*[（(][^）)]*[）)]\s*[:：]?\s*", "", txt)
+            rest = re.sub(r"^(?:操作清单|今日操作|持仓动作)\s*[:：]?\s*", "", rest).strip()
+            if rest:
+                blocks["actions"].append(rest)
         elif txt.startswith("全局风险"):
             cur = "global"
             rest = re.sub(r"^全局风险\s*[（(][^）)]*[）)]\s*[:：]?\s*", "", txt)
@@ -353,6 +359,14 @@ def _callout_section(lines: list[str]) -> str:
             for x in blocks["trends"]
         )
         rows.append(tr)
+    if blocks["actions"]:
+        rows.append(block_head("今天操作清单", "#b91c1c"))
+        ar = "".join(
+            f'<div style="margin:3px 15px;padding:7px 10px;background:#fff7ed;border-radius:6px;border-left:3px solid #f97316">'
+            f'<div style="font-size:13px;line-height:1.65;color:#7c2d12">{_sentiment_spans(_bold_boards(_dir_span(_inline(x))))}</div></div>'
+            for x in blocks["actions"]
+        )
+        rows.append(ar)
     if blocks["global"]:
         rows.append(block_head("全局风险", DOWN))
         rows.append(bullet_rows(blocks["global"], UP))
@@ -455,7 +469,13 @@ def _mainline_debate(lines: list[str]) -> str:
                 fg, bg, bar = "#b45309", "#fffbeb", "#f59e0b"
             else:
                 fg, bg, bar = "#334155", "#f8fafc", "#cbd5e1"
-            body_html = _sentiment_spans(_bold_boards(_dir_span(_inline(body))))
+            act = ""
+            if "裁决" in label:
+                if re.search(r"减仓", body):
+                    act = '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:800;color:#047857;background:#d1fae5;margin-right:4px">已持有者·减仓</span>'
+                elif re.search(r"加仓", body):
+                    act = '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:800;color:#b91c1c;background:#fee2e2;margin-right:4px">已持有者·加仓</span>'
+            body_html = act + _sentiment_spans(_bold_boards(_dir_span(_inline(body))))
             rows.append(
                 f'<div style="margin:5px 0;padding:7px 10px;background:{bg};border-radius:6px;border-left:3px solid {bar}">'
                 f'<div style="font-size:13px;line-height:1.65;color:{TEXT}"><strong style="color:{fg}">{html.escape(label)}</strong>'
@@ -549,7 +569,9 @@ def _lowbuy_cards(lines: list[str]) -> str:
             head_text = head_text[:m.start()].strip()
         head_html = _inline(head_text.replace("**", "").strip())
         rows = []
-        for it in cur_items:
+        # Render 持仓应对 first so a holder sees the sell/hold action before the thesis.
+        ordered = sorted(cur_items, key=lambda x: 0 if re.match(r"^(?:持仓应对|已持有|应对)[：:]", x) else 1)
+        for it in ordered:
             label, body = "", it
             mm = re.match(r"^([^：:]{1,6})[：:]\s*(.*)$", it)
             if mm:
@@ -558,6 +580,8 @@ def _lowbuy_cards(lines: list[str]) -> str:
                 fg, bg, bar = "#1d4ed8", "#eff6ff", "#2563eb"
             elif "失效" in label:
                 fg, bg, bar = "#b91c1c", "#fef2f2", "#dc2626"
+            elif "持仓" in label or "已持有" in label or "应对" in label:
+                fg, bg, bar = "#b91c1c", "#fff7ed", "#f97316"
             elif "逻辑" in label:
                 fg, bg, bar = "#6d28d9", "#f5f3ff", "#7c3aed"
             elif "位置" in label:
@@ -566,7 +590,19 @@ def _lowbuy_cards(lines: list[str]) -> str:
                 fg, bg, bar = "#b45309", "#fffbeb", "#f59e0b"
             else:
                 fg, bg, bar = "#334155", "#f8fafc", "#cbd5e1"
-            body_html = _sentiment_spans(_bold_boards(_dir_span(_inline(body))))
+            # 持仓应对 must stand out: give it a clear action prefix so holders see sell/hold.
+            # Explicit sell verbs win; a trailing "止损看X" on a hold line must not flip it to reduce.
+            act = ""
+            if "持仓" in label or "已持有" in label or "应对" in label:
+                if re.search(r"减仓|降仓|清仓|卖出|止损离场|止损出局", body):
+                    act = '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:800;color:#b91c1c;background:#fee2e2;margin-right:4px">动作·减仓/止损</span>'
+                elif re.search(r"继续持有|持有不动|继续拿|不动", body):
+                    act = '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:800;color:#1d4ed8;background:#dbeafe;margin-right:4px">动作·持有</span>'
+                elif re.search(r"加仓|低吸|买入|试探", body):
+                    act = '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:800;color:#b91c1c;background:#fee2e2;margin-right:4px">动作·加仓/低吸</span>'
+                elif re.search(r"止损", body):
+                    act = '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:800;color:#b91c1c;background:#fee2e2;margin-right:4px">动作·盯止损</span>'
+            body_html = act + _sentiment_spans(_bold_boards(_dir_span(_inline(body))))
             rows.append(
                 f'<div style="margin:5px 0;padding:7px 10px;background:{bg};border-radius:6px;border-left:3px solid {bar}">'
                 f'<div style="font-size:13px;line-height:1.65;color:{TEXT}"><strong style="color:{fg}">{html.escape(label)}</strong>'
@@ -819,7 +855,7 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
             return out + _mainline_debate(raw_lines)
         if title == "低吸布局":
             legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
-                      '只写"位置合适、逻辑未破、等触发"的方向；每块看逻辑、位置、观察标的、触发、失效、空间。</div>')
+                      '只写"位置合适、逻辑未破、等触发"的方向；每块看 持仓应对（已买的人怎么办）→ 逻辑 → 位置 → 观察标的 → 触发（没买的人）→ 失效 → 空间。</div>')
             raw_lines = [_strip_bullet(l) if not (l.startswith("__SUB__") or l.startswith("__FORECAST__")) else l for l in lines]
             return out + legend + _lowbuy_cards(raw_lines)
         if title == "隔夜外盘":
