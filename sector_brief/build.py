@@ -352,7 +352,7 @@ def sanitize_stock_names(body: str, context: dict) -> str:
     parts = re.split(r"(?m)^(?=##\s)", body)
     cleaned = []
     for part in parts:
-        is_lowbuy = part.startswith(("## 05", "## 06")) or "低吸布局" in part[:24] or "主线博弈" in part[:24]
+        is_lowbuy = part.startswith(("## 05", "## 06", "## 07")) or "低吸布局" in part[:24] or "主线博弈" in part[:24] or "理想持仓" in part[:24]
         if is_lowbuy:
             cleaned.append(part)
             continue

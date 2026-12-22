@@ -101,6 +101,33 @@ def _parse_lowbuy(section: str) -> list[dict]:
     return rows
 
 
+def _parse_ideal_invalid(section: str) -> list[dict]:
+    """Parse 07 理想持仓's 失效清单 lines into {board, action, price_note} for retro scoring.
+
+    We only need the board names + whether the brief told holders to reduce/stop; the
+    exact wording is kept in price_note for human review.
+    """
+    rows: list[dict] = []
+    in_inval = False
+    for line in (section or "").splitlines():
+        txt = _plain(line).lstrip("-* ").strip()
+        if not txt:
+            continue
+        if re.match(r"^(?:失效清单|已触发|必须减仓)", txt):
+            in_inval = True
+            txt = re.sub(r"^(?:失效清单|已触发|必须减仓)[^：:]*[：:]?\s*", "", txt)
+        elif re.match(r"^(?:总仓位|进攻仓|防守仓|现金|理想持仓表|合计)", txt):
+            in_inval = False
+        if not in_inval:
+            continue
+        m = re.match(r"^([\u4e00-\u9fffA-Za-z0-9（）()·\s]{2,20}?)[：:｜|]\s*(.+)$", txt)
+        if m:
+            board = re.sub(r"\s+", "", m.group(1))
+            rest = m.group(2)
+            rows.append({"board": board, "action": rest[:60], "reduce": bool(re.search(r"减仓|止损|清仓|卖出", rest))})
+    return rows[:8]
+
+
 _STOCK_RE = re.compile(r"(?<!\d)(\d{6})\s*([\u4e00-\u9fffA-Za-z*]{1,10})")
 _STOCK_RE2 = re.compile(r"([\u4e00-\u9fffA-Za-z]{2,10})\s*[（(]\s*(\d{6})")
 
@@ -177,6 +204,8 @@ def save_prediction(data_dir: Path, title_date: str, session: str, board_date: s
         "lowbuy": lowbuy,
         "stocks": stocks,
         "scenarios": _parse_scenarios(body),
+        # keep the raw 07 section text so evaluation can parse the invalid/reduce list
+        "ideal_invalid_raw": sections.get("07", "")[:4000],
     }
     preds = _load(data_dir, PREDICTIONS_FILE, [])
     preds = [p for p in preds if p.get("id") != record["id"]]
@@ -284,6 +313,18 @@ def evaluate_pending(data_dir: Path, snapshot_date: str, today: dict, history: l
             "stocks": st_out,
             "benchmark": _benchmark(snap),
         }
+        # 07 失效清单: score the boards we told holders to reduce/stop so the retro
+        # can tell whether cutting was right (next-day return of those boards).
+        inv_out = []
+        for inv in _parse_ideal_invalid(pred.get("ideal_invalid_raw") or ""):
+            row = board_map.get(inv["board"])
+            inv_out.append({
+                "board": inv["board"], "action": inv.get("action"),
+                "reduce": inv.get("reduce"),
+                "pct": round(float(row.get("pct")), 2) if row and row.get("pct") is not None else None,
+            })
+        if inv_out:
+            rec["ideal_invalid"] = inv_out
         log.append(rec)
         new_records.append(rec)
     if new_records:
