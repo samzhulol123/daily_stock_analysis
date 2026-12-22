@@ -198,8 +198,14 @@ def _extract_scenario(body: str) -> str:
     return _extract_section(body, ("今日推演", "推演"))
 
 
-def load_prev_brief(title_date: str, session: str = "premarket") -> dict:
-    """Load the most recent earlier brief summary for '上期跟踪' (any earlier session)."""
+def load_prev_brief(title_date: str, session: str = "premarket", board_date: str = "") -> dict:
+    """Load the most recent earlier brief summary for '上期跟踪' (any earlier session).
+
+    A brief can only be scored once a NEWER board session has closed. The 12-21 evening
+    brief and the 12-22 premarket brief both carry board_date=2026-12-21, so comparing
+    them would feed 12-21's own moves back as the "next day" and invert the verdict.
+    Require prev.board_date < current board_date whenever both are recorded.
+    """
     if not PREV_BRIEF.exists():
         return {}
     try:
@@ -208,6 +214,11 @@ def load_prev_brief(title_date: str, session: str = "premarket") -> dict:
         return {}
     if not prev.get("date"):
         return {}
+    prev_board = str(prev.get("board_date") or "")
+    if prev_board and board_date:
+        if prev_board >= board_date:
+            return {}
+        return prev
     key = f"{prev['date']}#{prev.get('session', 'premarket')}"
     cur = f"{title_date}#{session}"
     # Order: date first, then session order prem < midday < post
@@ -219,11 +230,12 @@ def load_prev_brief(title_date: str, session: str = "premarket") -> dict:
     return prev
 
 
-def save_prev_brief(title_date: str, body: str, session: str = "premarket") -> None:
+def save_prev_brief(title_date: str, body: str, session: str = "premarket", board_date: str = "") -> None:
     """Persist today's call and watch items so the next session can mark them."""
     prev = {
         "date": title_date,
         "session": session,
+        "board_date": board_date,
         "call": _extract_section(body, ("今日推演", "今日定调", "一句话结论")),
         "mainline": _extract_section(body, ("主线博弈", "昨日主线", "主线")),
         "watch": _extract_section(body, ("全局风险", "右侧风险", "风险与证伪", "风险")) or _extract_section(body, ("今日观察", "观察")),
@@ -709,7 +721,7 @@ def build(options: dict | None = None) -> dict:
         "mainline_stocks": mainline_stocks,
         "stock_techs": stock_techs,
         "global_markets": global_markets,
-        "prev_brief": load_prev_brief(title_date, session),
+        "prev_brief": load_prev_brief(title_date, session, board_date=snapshot_date),
         "retro": retro_ctx,
         "errors": errors,
         "history_days": len(history),
@@ -738,7 +750,7 @@ def build(options: dict | None = None) -> dict:
     body = llm.limit_bold(body, max_bold=40)
     body = body.replace("__SENT_利好__", "**利好**").replace("__SENT_利空__", "**利空**")
     report = body + "\n"
-    save_prev_brief(title_date, body, session)
+    save_prev_brief(title_date, body, session, board_date=snapshot_date)
     # Archive structured calls so the next closed session can score them against reality.
     if llm_used:
         try:
