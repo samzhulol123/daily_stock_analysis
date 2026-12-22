@@ -184,10 +184,19 @@ def _head_pills(raw: str) -> str:
     if decision:
         out.append(_decision_pill(decision))
     if etf:
-        out.append(
-            '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700;'
-            'color:#0e7490;background:#ecfeff;margin:0 4px 0 0;white-space:nowrap">ETF ' + html.escape(etf) + '</span>'
-        )
+        # Keep the ETF chip short: "sh588710 科创半导体设备ETF华泰柏瑞" -> show code + short name;
+        # a sentence like "暂无匹配ETF，以观察标的价位为锚" goes to a muted note pill instead.
+        is_note = bool(re.search(r"暂无|无匹配|省略|以观察标的", etf)) or len(etf) > 22
+        if is_note:
+            out.append(
+                '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600;'
+                'color:#64748b;background:#f1f5f9;margin:0 4px 0 0">' + html.escape(etf) + '</span>'
+            )
+        else:
+            out.append(
+                '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700;'
+                'color:#0e7490;background:#ecfeff;margin:0 4px 0 0;white-space:nowrap">ETF ' + html.escape(etf) + '</span>'
+            )
     return "".join(out)
 
 
