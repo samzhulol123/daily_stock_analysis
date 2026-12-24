@@ -404,8 +404,14 @@ def compute_stats(log: list[dict], window: int = 24) -> dict:
         "recent_records": len(recent),
         "mainline_by_decision": dec_out,
         "lowbuy_next_day": agg(lb_pcts),
+        "lowbuy_loss_rate": round(sum(1 for x in lb_pcts if x < 0) / len(lb_pcts) * 100, 1) if lb_pcts else None,
         "stock_pick_next_day": agg(st_pcts),
         "stock_excess_vs_index": agg(rels),
+        # 追涨杀跌诊断：低吸次日亏损比例高、或"加仓"决策次日胜率低，说明在追涨
+        "chase_penalty": (
+            "低吸推荐次日亏损比例偏高，说明左侧买得太早或选错方向，需要更严格的触发确认"
+            if lb_pcts and sum(1 for x in lb_pcts if x < 0) / len(lb_pcts) >= 0.45 else None
+        ),
     }
 
 

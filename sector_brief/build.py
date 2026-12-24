@@ -737,11 +737,19 @@ def build(options: dict | None = None) -> dict:
     except Exception as exc:  # noqa: BLE001
         errors.append(f"mainline stocks: {exc}")
 
-    # Update lowbuy_stocks preliminary screen to include "资金反转" boards (today main >= 10亿).
+    # Update lowbuy_stocks preliminary screen to include "资金反转" boards (today main >= 10亿)
+    # but only after price/breadth confirmation (5-day inflow > 0, or up-ratio >= 50%, or
+    # today pct >= 0) — a single-day inflow with falling price is 对倒/脉冲, not a reversal.
     try:
+        def _confirmed_reversal(r: dict) -> bool:
+            m5 = r.get("main5") or 0
+            pct = r.get("pct") or 0
+            up, total = r.get("up") or 0, r.get("total") or 0
+            return m5 > 0 or pct >= 0 or (total > 0 and up / total >= 0.5)
+
         prelim2 = [r for r in industries + focus + consumers
                    if ((r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6)
-                   or ((r.get("main") or 0) >= 10 and (r.get("pct5") or 0) <= 12)]
+                   or ((r.get("main") or 0) >= 10 and (r.get("pct5") or 0) <= 12 and _confirmed_reversal(r))]
         prelim2.sort(key=lambda r: -((r.get("main20") or 0) + (r.get("main") or 0) * 2))
         seen_lb2 = set(lowbuy_stocks.keys())
         for r in prelim2[:8]:

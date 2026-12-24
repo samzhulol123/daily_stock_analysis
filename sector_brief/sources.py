@@ -513,6 +513,24 @@ def fetch_breadth_and_limits() -> dict:
                 }
         except Exception as exc:  # noqa: BLE001
             result["errors"].append(f"{kind}: {exc}")
+
+    # Fallback when Eastmoney breadth is blocked from CI runners: sum Tencent's 124
+    # industries (up/total fields). It slightly over-counts vs the market-wide number
+    # (sector double counting) but preserves the up-ratio direction and fills the
+    # missing 涨跌家数 so the reader is not left with "数据缺失".
+    if result.get("up") is None:
+        try:
+            inds = fetch_industries()
+            up = sum(int(r.get("up") or 0) for r in inds)
+            tot = sum(int(r.get("total") or 0) for r in inds)
+            if up and tot:
+                result["up"] = up
+                result["down"] = max(0, tot - up)
+                result["flat"] = 0
+                result["breadth_source"] = "tencent_industry_sum"
+                result["breadth_up_ratio"] = round(up / tot * 100, 1)
+        except Exception as exc:  # noqa: BLE001
+            result["errors"].append(f"breadth fallback: {exc}")
     return result
 
 
@@ -611,6 +629,13 @@ HK_TECH_LEADERS = [
     ("hk09618", "京东集团-SW", ["电商", "消费"]),
     ("hk06682", "范式智能", ["AI应用", "大模型", "软件"]),
     ("hk02628", "中国人寿", ["保险", "金融"]),
+    # 国产大模型/港股AI应用：MiniMax、智谱等是A股AI应用/软件/传媒的情绪锚
+    ("hk00100", "MiniMax-W", ["AI应用", "大模型", "AIGC", "传媒"]),
+    ("hk02513", "智谱", ["AI应用", "大模型", "AIGC", "软件"]),
+    ("hk02723", "深演智能", ["AI应用", "AI营销", "软件"]),
+    ("hk01384", "滴普科技", ["AI应用", "大模型", "软件"]),
+    ("hk02718", "明略科技-W", ["AI应用", "大模型", "软件"]),
+    ("hk09660", "地平线机器人-W", ["AI应用", "智能驾驶", "机器人"]),
 ]
 
 

@@ -22,7 +22,7 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 - 消费线看 `consumer_boards`（食品饮料、白酒、啤酒、乳业、旅游、免税、零售、家电、家居、纺织服装、化妆品、宠物、养老、教育、汽车等），必须单独审视：走强时进 05 主线，走弱时在 01/05 或 06 中给出结论，或在 05 末尾用一行"弱侧对照"带过——哪怕结论是"消费全线走弱/资金流出"也要写，不能因为弱就不提。
 - 两条线都要覆盖：至少 1 条科技观察点、1 条消费观察点；哪条强、哪条弱、资金从哪条切到哪条要写清。
 - 区域/政策主题（数据里的 `regional_boards`：海南自贸区、深圳特区、深圳国资改革、粤港澳自贸区、雄安、自贸区等）经常在一两天内成为最强主线，**不能忽略**：每天扫一遍 regional_boards，涨幅居前或主力明显流入的要在 01/02 点出主题与催化，若连续放量可进入 05 主线或 04 事件前瞻跟踪；只做主题层面，不点名个股。
-- **大模型/AI应用/传媒**是 2026 年的高频主线（软件、IT服务、AI应用、AIGC、Sora、ChatGPT、DeepSeek、智谱AI、Kimi概念、豆包概念、传媒、影视、游戏、数据要素、云计算）：每天必须检查它们当日的涨幅、主力资金与 ETF（软件ETF 159899/159036、传媒ETF 512980、游戏ETF 159869、人工智能ETF 159819 等），隔夜 Anthropic/其他大模型美股与港股大模型（腾讯/阿里/百度/快手/商汤/范式智能/恒生科技）的异动要映射到这些 A 股方向；即使 20 日资金仍为负，只要今日主力大幅转正（>=10亿）或涨幅居前，也要进入 06 低吸的"资金反转"候选。
+- **大模型/AI应用/传媒**是 2026 年的高频主线（软件、IT服务、AI应用、AIGC、Sora、ChatGPT、DeepSeek、智谱AI、Kimi概念、豆包概念、传媒、影视、游戏、数据要素、云计算）：每天必须检查它们当日的涨幅、主力资金与 ETF（软件ETF 159899/159036、传媒ETF 512980、游戏ETF 159869、人工智能ETF 159819 等），隔夜 Anthropic/其他大模型美股与港股大模型（腾讯/阿里/百度/快手/商汤/范式智能/恒生科技/**MiniMax-W(00100)/智谱(02513)/深演智能/滴普/明略/地平线**）的异动要映射到这些 A 股方向；即使 20 日资金仍为负，只要今日主力大幅转正（>=10亿）或涨幅居前，或隔夜大模型龙头涨跌>5%且 A 股对应板块 20 日超跌，也要在 06 低吸作为"资金反转/催化未计价"观察候选列出（触发前只观察）。
 - **主线侧重与纯度（硬规则）**：产品只跟踪两条线——**大科技为第一侧重，消费/内需为第二线**；大科技内部再分半导体、存储/HBM、半导体设备、PCB/覆铜板、光通信/CPO、通信设备、消费电子、软件/AI应用、人形机器人/执行器、商业航天/军工电子、创新药/医疗器械等子分支，**按子分支分别跟踪和比较**（各自涨幅/主力今日5日20日/上涨家数/技术位/ETF），不要笼统写"科技强"。
   - 05 主线必须来自**大科技子分支**（数据里 `mainline_rank` 的 `kind=大科技子分支` 且 `tier=主线候选`），或消费/内需里真正走强的方向。
   - **电力、小金属、银行、煤炭、航运、钢铁、公用事业等 AI 附属或纯轮动板块，即使涨幅/资金居前，也不是主线**，不得放进 05 主线卡；只能作为 08 大宗与资源 或 01/02 的轮动观察一句话带过。
@@ -196,7 +196,9 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 **只放"还能买或等触发"的方向**：决策只能是 **加仓** 或 **观望**。任何已经跌破20日线、或已触发失效条件的板块**不得**放进 06，应移到 07 理想持仓里写减仓/止损；不要把"决策：减仓"的板块留在低吸布局里，那会让你自相矛盾。
 先给结论（≤60字）：今天有没有"位置合适、逻辑未破、等触发"的方向，并直接写"**未持有者：可低吸/等触发/暂停买入**；**已持有但未跌破止损的：继续持有**"；宁缺毋滥，没有就写"当前没有满足条件的低吸方向"并说明原因（如全市场退潮、强侧太拥挤），不硬凑。
 类型包含三类：回踩承接（20日主力为正、回调中）、超跌修复（跌幅大但是否极泰来）、**突破回踩 / 资金反转**（20日主力仍为负但今日主力明显转正、刚启动的第一天，这类最容易被忽略但往往是次日最强），都要在写之前拿"涨幅是否已大、是否放量"再筛一遍。
-数据里的 `lowbuy_candidates` 是初筛，包含两类：①回踩承接（20日主力为正、5日涨幅不过热）；②资金反转/启动（lb_type="资金反转（20日仍负、今日主力转正）"：20日主力仍为负但今日主力流入 ≥10亿，说明资金刚开始回流、仍在左侧——这类要重点看，不能因为 20 日为负就一律排除）。只是起点，必须自己再筛：中期逻辑未破（有政策/景气/涨价/产业催化至少一条支撑）+ 当前是回调/横盘或刚启动而非已加速破位 + 出现资金流出收窄或逆势承接/逆转迹象；不选已经连续大涨、5日涨幅>12%的追高方向，也不选基本面走坏的纯超跌。
+数据里的 `lowbuy_candidates` 是初筛，包含两类：①回踩承接（20日主力为正、5日涨幅不过热）；②资金反转/启动（lb_type="资金反转（20日仍负、今日主力转正）"：20日主力仍为负但今日主力流入 ≥10亿，**且必须有价格或家数确认**——5日主力转正、或上涨家数过半、或今日收涨；三者都没有的标成「单日脉冲（仅资金、价与家数未确认，只观察）」，**不得放进 06 正文**）。这类要重点看，不能因为 20 日为负就一律排除；但单日脉冲（对倒嫌疑）只观察不列入，这正是 12-23 预制菜被误列为反转、次日大跌的教训。
+另外每天必须单独检查一条**"隔夜大模型/科技催化 + A股超跌"**线索：`global_markets.us_leaders` 里 Anthropic/英伟达等隔夜涨跌>5%，或 `global_markets.hk_tech` 里 MiniMax-W/智谱/腾讯/阿里/百度/快手/商汤/范式智能与恒生科技异动，对应 A 股 软件/AI应用/AIGC/传媒/数据要素/国产软件 即使 20 日主力仍为负、今日主力尚未转正，也要在 02/03 点明"未计价"并在 06 作为**观察候选**列出（标"需开盘量比>1.2与主力转正确认"，触发前不买入）；不要因为当日资金为负就完全忽略隔夜大模型的映射。
+只是起点，必须自己再筛：中期逻辑未破（有政策/景气/涨价/产业催化至少一条支撑）+ 当前是回调/横盘或刚启动而非已加速破位 + 出现资金流出收窄或逆势承接/逆转迹象；不选已经连续大涨、5日涨幅>12%的追高方向，也不选基本面走坏的纯超跌。
 **用可交易的 ETF 做锚**：数据里的 `lowbuy_etfs` 已为每个候选板块配了一个散户常买的代表 ETF（代码 + 名称 + 现价 + 5/20/60日线 + 布林上下轨 + 20日高低点 + 量比 + 5/20日涨幅），写法要求：
 - 每个板块开头先点出 ETF 代码与名称（如"半导体设备（科创半导体设备ETF 588710）"），**用 ETF 的价格写位置、触发、失效、空间**，不要再写"板块指数 2173 / 1960"这种用户无法跟踪的指数点位；
 - 价格写两到三位小数（ETF 净值价，如 0.83），支撑/压力用 ETF 的 5日线、20日线、60日线、布林上下轨、20日低/高点这些真实价位；
@@ -478,8 +480,10 @@ def _lowbuy_candidates(rows: list[dict]) -> list[dict]:
 
     A) 回踩承接: 20-day main inflow positive, 5-day not overheated, today not freefalling.
     B) 资金反转/启动: 20-day still negative BUT today's main inflow turns strongly positive
-       (>= 10亿 or >= 1% of turnover proxy) or 5-day turns positive -> these are the
-       "left side just turned" boards (e.g. 软件/AI应用/传媒 after a long outflow).
+       (>= 10亿) AND there is at least one confirmation of price/breadth (5-day inflow
+       turned positive, or up-ratio >= 50%, or today's pct >= 0). A single-day inflow
+       with falling price and breadth < 50% is treated as a 对倒/脉冲, not a reversal
+       (this is what put 预制菜 into 06 on 12-23 and it fell the next day).
     """
     picked_a, picked_b, seen = [], [], set()
     for r in rows:
@@ -491,23 +495,42 @@ def _lowbuy_candidates(rows: list[dict]) -> list[dict]:
         main = r.get("main") or 0
         pct5 = r.get("pct5") or 0
         pct = r.get("pct") or 0
+        up, total = r.get("up") or 0, r.get("total") or 0
+        up_ratio = (up / total) if total else 0.0
         if pct5 > 12 or pct < -6:
             continue
         if main20 > 0 and pct5 <= 6:
             picked_a.append(r)
         elif main20 <= 0 and main >= 10:
-            # revisit: 20日仍为负但今日主力明显转正（>=10亿），标记类型
+            confirmed = (main5 > 0) or (up_ratio >= 0.5) or (pct >= 0)
             r2 = dict(r)
-            r2["lb_type"] = "资金反转（20日仍负、今日主力转正）"
+            r2["lb_type"] = ("资金反转（20日仍负、今日主力转正）" if confirmed
+                             else "单日脉冲（仅资金、价与家数未确认，只观察）")
+            r2["reversal_confirmed"] = bool(confirmed)
             picked_b.append(r2)
     picked_a.sort(key=lambda r: -(r.get("main20") or 0))
-    picked_b.sort(key=lambda r: -(r.get("main") or 0))
-    out = picked_a[:8] + picked_b[:6]
+    # Rank reversals by "quality": 5-day inflow also turned positive > breadth > today pct,
+    # so a 软件/AI应用-style turn (main5>0) is never crowded out by single-day money pumps.
+    def _quality(r: dict) -> tuple:
+        return (
+            bool(r.get("reversal_confirmed")),
+            (r.get("main5") or 0) > 0,
+            ((r.get("up") or 0) / (r.get("total") or 1)) if r.get("total") else 0,
+            r.get("main") or 0,
+        )
+    picked_b.sort(key=_quality, reverse=True)
+    # Keep 8 A + 4 B, but reserve slots for tech/AI names because they are the frequent
+    # mainline candidates and were being crowded out by 机器人/新能源车/比亚迪 runs.
+    tech_b = [r for r in picked_b if any(k in r["name"] for k in (
+        "软件", "AI", "人工智能", "智谱", "Kimi", "DeepSeek", "AIGC", "大模型", "传媒", "游戏", "数据要素", "云计算"))]
+    others_b = [r for r in picked_b if r not in tech_b]
+    out = picked_a[:8] + tech_b[:3] + others_b[:5]
     slim = []
     for r in out:
         slim.append({k: r.get(k) for k in ("name", "pct", "pct5", "pct20", "main", "main5",
-                                            "main20", "up", "total", "lb_type") if k in r})
-    return slim[:12]
+                                            "main20", "up", "total", "lb_type",
+                                            "reversal_confirmed") if k in r})
+    return slim[:16]
 
 
 def _style_block(ctx: dict) -> dict:
@@ -568,7 +591,7 @@ def sanitize_context(ctx: dict) -> dict:
         "divergence": _divergence(industries + focus),
         "technicals": _tech_block(ctx.get("technicals") or {}, focus, industries),
         "flow_signals": ctx.get("flow_signals") or {},
-        "lowbuy_candidates": _lowbuy_candidates(industries + focus + (ctx.get("consumer_boards") or [])),
+        "lowbuy_candidates": _lowbuy_candidates(industries + focus + concepts + (ctx.get("consumer_boards") or [])),
         "lowbuy_stocks": ctx.get("lowbuy_stocks") or {},
         "lowbuy_etfs": ctx.get("lowbuy_etfs") or {},
         "mainline_stocks": ctx.get("mainline_stocks") or {},
