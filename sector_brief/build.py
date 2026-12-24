@@ -156,6 +156,7 @@ _MAINLINE_TECH_HINTS = (
     "IT服务", "计算机设备", "AI应用", "人工智能", "AIGC", "算力", "液冷", "机器人", "自动化设备",
     "游戏", "传媒", "影视", "军工", "航天", "创新药", "医疗器械", "医疗服务", "电池", "光伏", "储能",
     "电子化学品", "减速器", "执行器", "丝杠", "灵巧手", "传感器", "工业母机", "光刻", "先进封装",
+    "汽车零部件", "汽车电子", "智能驾驶",
 )
 _MAINLINE_SATELLITE_HINTS = (
     "电力", "小金属", "银行", "保险", "证券", "煤炭", "航运", "钢铁", "水泥", "建筑", "房地产", "燃气",
@@ -164,8 +165,68 @@ _MAINLINE_SATELLITE_HINTS = (
 _CONSUMER_KIND_HINTS = (
     "白酒", "食品", "饮料", "啤酒", "乳", "零食", "餐饮", "酒店", "旅游", "免税", "零售", "百货", "家电",
     "家居", "纺织", "服装", "化妆", "美容", "宠物", "教育", "养殖", "种植", "饲料", "渔业", "汽车整车",
-    "乘用车", "商用车", "汽车零部件", "电商", "消费", "调味", "预制菜", "文娱", "饰品",
+    "乘用车", "商用车", "电商", "消费", "调味", "预制菜", "文娱", "饰品",
 )
+
+# 海外链 / 国产链 tags: the user wants the brief to always frame tech branches as
+# "受美股/海外龙头驱动" vs "国产替代/自主可控", because they trade on different catalysts.
+_OVERSEAS_CHAIN_HINTS = (
+    "光模块", "CPO", "共封装", "PCB", "覆铜板", "液冷", "服务器", "存储", "HBM", "先进封装",
+    "消费电子", "苹果", "果链", "铜缆", "交换机", "通信设备", "光刻胶", "元件", "被动元件",
+    "汽车零部件", "机器人", "人形机器人", "执行器", "减速器", "丝杠", "灵巧手",
+    "特斯拉", "英伟达", "AI算力", "AIGC", "AI应用", "大模型", "传媒", "游戏",
+)
+_DOMESTIC_CHAIN_HINTS = (
+    "半导体设备", "国产软件", "国产替代", "信创", "芯片设计", "晶圆代工", "中芯", "长鑫",
+    "自主可控", "华为", "昇腾", "鸿蒙", "EDA", "光刻机", "半导体材料", "军工", "商业航天", "卫星",
+    "低空经济", "创新药", "医疗器械", "电网设备", "智能驾驶", "华为算力", "东数西算", "数据中心",
+    "数据要素", "网络安全", "AI智能体", "国产大模型", "智谱", "Kimi", "DeepSeek",
+)
+
+
+def chain_of(row: dict) -> str:
+    """Tag a board as 海外链 (US/HK-led) or 国产链 (domestic substitution).
+
+    Both tags can apply (e.g. 存储 既是海外涨价链又是国产替代)；returned as
+    '海外链+国产链' so the model can state the dual driver explicitly.
+    """
+    name = row.get("name") or ""
+    ov = any(k in name for k in _OVERSEAS_CHAIN_HINTS)
+    dom = any(k in name for k in _DOMESTIC_CHAIN_HINTS)
+    if ov and dom:
+        return "海外链+国产链"
+    if ov:
+        return "海外链"
+    if dom:
+        return "国产链"
+    return ""
+
+
+def single_leader_warning(rows: list[dict], name: str) -> dict | None:
+    """Detect boards whose move is driven by a single 妖股/领涨股 (e.g. 预制菜+东方海洋).
+
+    We only have the board's leader name/leader_pct and up/total, so flag when:
+    - the leader is at/near limit-up (>=9.5%) while breadth is weak (up/total < 35%), or
+    - the leader's pct is >= 15% (妖股特征) — the board is not a trend, just one stock.
+    Returns a compact warning dict for the prompt or None.
+    """
+    row = next((r for r in rows if r.get("name") == name), None)
+    if not row:
+        return None
+    lp = row.get("leader_pct") or 0
+    up, total = row.get("up") or 0, row.get("total") or 0
+    ratio = (up / total) if total else 0
+    # 只有"领涨股涨停/大涨但板块家数没跟上"才算妖股带板；板块普涨（家数>=50%）时
+    # 领涨股涨20%只是强分支龙头，不算妖股（避免把机器人/汽配误杀）。
+    if lp >= 9.5 and ratio < 0.35:
+        return {
+            "board": name,
+            "leader": row.get("leader") or "",
+            "leader_pct": lp,
+            "up_ratio": round(ratio * 100, 1),
+            "warning": "单一妖股/领涨股主导，板块内家数未跟上——按妖股题材处理，不当主线/低吸",
+        }
+    return None
 
 
 def mainline_eligible(row: dict) -> dict:
@@ -207,16 +268,28 @@ def mainline_eligible(row: dict) -> dict:
     # Only 大科技子分支 (primary) and 消费 (secondary) can be a mainline candidate;
     # a single reason or a big outflow is not enough.
     eligible = kind in ("大科技子分支", "消费") and len(reasons) >= 2 and main > -20
+    # 妖股带板：领涨股涨幅异常高（>=15%）或涨停+家数弱（<35%）→ 该板块多半是妖股/单票驱动，
+    # 不是趋势主线（用户案例：预制菜+东方海洋，板块被一只妖股拉起来，次日暴跌）。
+    league = row.get("leader_pct") or 0
+    up_ratio = (up / total) if up and total else 0.0
+    single_leader = bool(league >= 9.5 and up_ratio < 0.35)
+    if single_leader:
+        eligible = False
     if eligible:
         tier = "主线候选"
+    elif single_leader:
+        tier = "妖股题材"
     elif kind in ("大科技子分支", "消费"):
         tier = "观察"
     else:
         tier = "非主线"
+    chain = chain_of(row)
     return {
         "name": name, "kind": kind, "reasons": reasons, "eligible": eligible, "tier": tier,
         "pct": pct, "main": main, "main5": main5, "main20": main20,
-        "up": up, "total": total,
+        "up": up, "total": total, "chain": chain,
+        "leader": row.get("leader") or "", "leader_pct": league,
+        "single_leader_risk": single_leader,
     }
 
 
@@ -562,6 +635,14 @@ def build(options: dict | None = None) -> dict:
         except Exception as exc:  # noqa: BLE001
             errors.append(f"global: {exc}")
 
+    # National-team proxy: broad index ETF volume spikes (放量) before/while boards move.
+    team_volume: dict = {}
+    if not options.get("no_global"):
+        try:
+            team_volume = sources.fetch_team_volume()
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"team volume: {exc}")
+
     # Weekend-aware window: Friday evening -> Monday morning is ~60h; on Mondays (and
     # after holidays) widen the cut-off so weekend news is not dropped.
     now_c = now_cst()
@@ -680,7 +761,8 @@ def build(options: dict | None = None) -> dict:
     lowbuy_etfs: dict[str, dict] = {}
     try:
         prelim_lb = [r for r in industries + focus + consumers
-                     if (r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6]
+                     if (r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6
+                     and not single_leader_warning(industries + clean_concepts, r.get("name") or "")]
         prelim_lb.sort(key=lambda r: -(r.get("main20") or 0))
         board_names = []
         for r in prelim_lb[:8]:
@@ -695,7 +777,8 @@ def build(options: dict | None = None) -> dict:
     lowbuy_stocks: dict[str, list[dict]] = {}
     try:
         prelim = [r for r in industries + focus + consumers
-                  if (r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6]
+                  if (r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6
+                  and not single_leader_warning(industries + clean_concepts, r.get("name") or "")]
         prelim.sort(key=lambda r: -(r.get("main20") or 0))
         seen_lb = set()
         for r in prelim[:8]:
@@ -748,8 +831,9 @@ def build(options: dict | None = None) -> dict:
             return m5 > 0 or pct >= 0 or (total > 0 and up / total >= 0.5)
 
         prelim2 = [r for r in industries + focus + consumers
-                   if ((r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6)
-                   or ((r.get("main") or 0) >= 10 and (r.get("pct5") or 0) <= 12 and _confirmed_reversal(r))]
+                   if (((r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6)
+                       or ((r.get("main") or 0) >= 10 and (r.get("pct5") or 0) <= 12 and _confirmed_reversal(r)))
+                   and not single_leader_warning(industries + clean_concepts, r.get("name") or "")]
         prelim2.sort(key=lambda r: -((r.get("main20") or 0) + (r.get("main") or 0) * 2))
         seen_lb2 = set(lowbuy_stocks.keys())
         for r in prelim2[:8]:
@@ -886,6 +970,11 @@ def build(options: dict | None = None) -> dict:
         "mainline_stocks": mainline_stocks,
         "stock_techs": stock_techs,
         "global_markets": global_markets,
+        "team_volume": team_volume,
+        "single_leader_warnings": [w for w in (
+            single_leader_warning(industries + clean_concepts, r["name"])
+            for r in (mainline_rank + commodities + consumers)
+        ) if w],
         "prev_brief": load_prev_brief(title_date, session, board_date=snapshot_date),
         "retro": retro_ctx,
         "errors": errors,

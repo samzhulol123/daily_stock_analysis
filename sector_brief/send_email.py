@@ -156,6 +156,7 @@ def _head_pills(raw: str) -> str:
     states = []
     etf = ""
     branch = ""
+    chain = ""
     for part in parts:
         part = part.strip()
         if part.startswith(("决策", "操作")):
@@ -167,8 +168,8 @@ def _head_pills(raw: str) -> str:
             etf = re.sub(r"^ETF\s*[:：]?\s*", "", part).strip()
         elif part.startswith(("分支", "子分支")):
             branch = re.sub(r"^(?:分支|子分支)\s*[:：]?\s*", "", part).strip()
-        elif part.startswith("子分支"):
-            branch = re.sub(r"^子分支\s*[:：]?\s*", "", part).strip()
+        elif part.startswith("链条"):
+            chain = re.sub(r"^链条\s*[:：]?\s*", "", part).strip()
         elif part.startswith(("状态", "类型")):
             states.append(re.sub(r"^(?:状态|类型)\s*[:：]?\s*", "", part).strip())
         else:
@@ -176,6 +177,12 @@ def _head_pills(raw: str) -> str:
     for st in states:
         if st:
             out.append(_pill(st))
+    if chain:
+        cf, cb = ("#b45309", "#fef3c7") if "海外" in chain else ("#047857", "#d1fae5")
+        out.append(
+            '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700;'
+            f'color:{cf};background:{cb};margin:0 4px 0 0;white-space:nowrap">链条·' + html.escape(chain) + '</span>'
+        )
     if branch:
         out.append(
             '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700;'
@@ -519,6 +526,11 @@ def _mainline_debate(lines: list[str]) -> str:
                 fg, bg, bar = "#0e7490", "#ecfeff", "#0891b2"
             elif "资金" in label:
                 fg, bg, bar = "#6d28d9", "#f5f3ff", "#7c3aed"
+            elif "链条" in label:
+                if "海外" in body:
+                    fg, bg, bar = "#b45309", "#fef3c7", "#f59e0b"
+                else:
+                    fg, bg, bar = "#047857", "#d1fae5", "#059669"
             elif "风险" in label:
                 fg, bg, bar = "#b91c1c", "#fef2f2", "#dc2626"
             elif "个股" in label or "标的" in label:
@@ -650,6 +662,11 @@ def _lowbuy_cards(lines: list[str]) -> str:
                 fg, bg, bar = "#1d4ed8", "#eff6ff", "#2563eb"
             elif "失效" in label:
                 fg, bg, bar = "#b91c1c", "#fef2f2", "#dc2626"
+            elif "链条" in label:
+                if "海外" in body:
+                    fg, bg, bar = "#b45309", "#fef3c7", "#f59e0b"
+                else:
+                    fg, bg, bar = "#047857", "#d1fae5", "#059669"
             elif "持仓" in label or "已持有" in label or "应对" in label:
                 fg, bg, bar = "#b91c1c", "#fff7ed", "#f97316"
             elif "逻辑" in label:

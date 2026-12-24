@@ -1065,6 +1065,43 @@ def _etf_indicators(rows: list[dict]) -> dict:
     }
 
 
+# Broad index / national-team proxy ETFs: sudden volume spikes here are how the
+# "国家队放量" shows up before individual boards react.
+TEAM_ETFS = [
+    ("sh510300", "沪深300ETF华泰柏瑞"),
+    ("sh510050", "上证50ETF华夏"),
+    ("sh510500", "中证500ETF南方"),
+    ("sh588000", "科创50ETF华夏"),
+    ("sz159915", "创业板ETF易方达"),
+]
+
+
+def fetch_team_volume(days: int = 12) -> dict:
+    """Daily volume of broad index ETFs to detect sudden state-team buying.
+
+    Returns {code: {name, date, volume_ratio (today vs 5-day avg), pct, amount_ratio}}.
+    Data comes from the same Tencent kline endpoint as ETF anchors (no key needed).
+    """
+    out: dict[str, dict] = {}
+    for code, label in TEAM_ETFS:
+        try:
+            rows = _etf_kline(code, days=days)
+            if len(rows) < 7:
+                continue
+            vols = [r["volume"] for r in rows]
+            last = rows[-1]
+            vol5 = sum(vols[-6:-1]) / 5 if len(vols) >= 6 else 1
+            out[code] = {
+                "name": label, "date": last["date"],
+                "pct": round((last["close"] / rows[-2]["close"] - 1) * 100, 2) if len(rows) >= 2 else None,
+                "vol_ratio": round(last["volume"] / vol5, 2) if vol5 else None,
+                "volume_yi": round(last["volume"] / 1e8, 1),
+            }
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
 def fetch_stock_technicals(codes: list[str], days: int = 40) -> dict[str, dict]:
     """Compact technical snapshot for individual A-share stocks (Tencent daily kline).
 
