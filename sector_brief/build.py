@@ -224,20 +224,22 @@ def single_leader_warning(rows: list[dict], name: str) -> dict | None:
     up, total = row.get("up") or 0, row.get("total") or 0
     ratio = (up / total) if total else 0
     reason = ""
-    # 1) 领涨股涨停/大涨但板块家数没跟上
-    if lp >= 9.5 and ratio < 0.35:
-        reason = "领涨股涨停/大涨但板块家数未跟上"
-    # 2) 妖股特征：领涨股涨 15%+ 但家数不过半
-    elif lp >= 15 and ratio < 0.5:
-        reason = "领涨股涨超15%而家数不过半，妖股特征"
-    # 3) 领涨股独涨掩盖板块下跌：领涨 >=5% 而板块本身在跌，或家数<=25%
-    elif lp >= 5 and pct < 0.3:
-        reason = "领涨股独涨但板块整体没涨（单票撑着）"
-    elif lp >= 5 and ratio <= 0.25:
-        reason = "领涨股大涨但仅<=25%家数上涨（普涨不成立）"
-    # 4) 20日主力是单票资金（20日主力远超日成交额）
-    elif main20 > 0 and turnover > 0 and main20 / turnover > 1.5:
+    # 单票资金失真（个护用品案例）：与涨跌无关，永远要标——20日主力远超日成交额
+    if main20 > 0 and turnover > 0 and main20 / turnover > 1.5:
         reason = "20日主力远超日成交额，疑似单票资金（不是板块承接）"
+    # 妖股带板只对"正在涨"的板块有意义：普跌日几乎每个板块都有涨停票/领涨股独红，
+    # 若不加 pct 门槛，12-25 会把 390 个板块全标成妖股，告警失去区分度。
+    # pct<=1.5% 且领涨股最大 >=5% 时不可能满足"领涨股 >=5% 且板块<0.3%"或"家数<=25%"，
+    # 所以用 pct > 1.5 作为统一门槛。
+    elif pct > 1.5:
+        if lp >= 9.5 and ratio < 0.35:
+            reason = "领涨股涨停/大涨但板块家数未跟上"
+        elif lp >= 15 and ratio < 0.5:
+            reason = "领涨股涨超15%而家数不过半，妖股特征"
+        elif lp >= 5 and pct < 0.3:
+            reason = "领涨股独涨但板块整体没涨（单票撑着）"
+        elif lp >= 5 and ratio <= 0.25:
+            reason = "领涨股大涨但仅<=25%家数上涨（普涨不成立）"
     if not reason:
         return None
     return {
@@ -293,11 +295,11 @@ def mainline_eligible(row: dict) -> dict:
     league = row.get("leader_pct") or 0
     up_ratio = (up / total) if up and total else 0.0
     single_leader = bool(
-        (league >= 9.5 and up_ratio < 0.35)
-        or (league >= 15 and up_ratio < 0.5)
-        or (league >= 5 and pct < 0.3)
-        or (league >= 5 and up_ratio <= 0.25)
-        or (main20 > 0 and row.get("turnover") and (main20 / row["turnover"]) > 1.5)
+        (main20 > 0 and row.get("turnover") and (main20 / row["turnover"]) > 1.5)
+        or (pct > 1.5 and ((league >= 9.5 and up_ratio < 0.35)
+                           or (league >= 15 and up_ratio < 0.5)
+                           or (league >= 5 and pct < 0.3)
+                           or (league >= 5 and up_ratio <= 0.25)))
     )
     if single_leader:
         eligible = False
@@ -380,7 +382,7 @@ def overseas_policy_shock(news: list[dict], industries: list[dict], concepts: li
             if any(k in nm for k in keys):
                 out.append({"name": nm, "pct": r.get("pct"), "main": r.get("main"),
                             "main5": r.get("main5"), "main20": r.get("main20")})
-        return sorted(out, key=lambda x: -(x.get("pct") or -99))[:6]
+        return sorted(out, key=lambda x: (x.get("pct") if x.get("pct") is not None else 0))[:6]
 
     allrows = (industries or []) + (concepts or [])
     overseas_chain = by_names(allrows, (
@@ -539,9 +541,17 @@ def save_history(history: list[dict], today: dict) -> None:
 
 
 def _extract_section(body: str, names: tuple[str, ...]) -> str:
-    """Return the text of the first matching '## ' section, flattened to one line."""
+    """Return the text of the first matching '## ' section, flattened to one line.
+
+    Also handles inline bold sub-labels inside a section (e.g. 01's `**全局风险**` /
+    `**一句话结论**`): if the requested name is a bold sub-label, capture from that label
+    until the next `## ` or the next `**...**` sub-label. This matters for 上期跟踪:
+    without it `last_brief.json`'s watch/call fields stayed empty and the next brief had
+    nothing real to score.
+    """
     lines = body.splitlines()
     capture = False
+    inline = False
     buf: list[str] = []
     for line in lines:
         if line.startswith("## "):
@@ -552,7 +562,19 @@ def _extract_section(body: str, names: tuple[str, ...]) -> str:
                 break
             capture = any(n in title for n in names)
             continue
-        if capture and line.strip():
+        if not capture:
+            # look for an inline bold label like "**全局风险**" / "**一句话结论**"
+            m = re.match(r"^\s*\*\*([^*]{2,12})\*\*", line)
+            if m and any(n in m.group(1) for n in names):
+                capture = True
+                inline = True
+                rest = line[m.end():].strip(":： ").strip()
+                if rest:
+                    buf.append(rest)
+            continue
+        if inline and re.match(r"^\s*\*\*[^*]{2,12}\*\*", line):
+            break
+        if line.strip():
             buf.append(line.strip().lstrip("-* ").strip())
     return " ".join(buf)[:600]
 
@@ -562,7 +584,8 @@ def _extract_scenario(body: str) -> str:
     m = re.search(r"(?ms)^###\s*今日推演[^\n]*\n(.*?)(?=^##\s|\Z)", body)
     if m:
         return " ".join(l.strip().lstrip("-* ").strip() for l in m.group(1).splitlines() if l.strip())[:600]
-    m = re.search(r"(?ms)^\s*\*{0,2}今日推演\*{0,2}\s*[:：]?\s*(.*?)(?=^\s*\*{0,2}全局风险|^##\s|\Z)", body)
+    # Inline form: from **今日推演** to the next bold sub-label (操作清单/全局风险/...) or ##.
+    m = re.search(r"(?ms)^\s*\*{0,2}今日推演\*{0,2}\s*[:：]?\s*(.*?)(?=^\s*\*{2}(?:操作清单|全局风险|盘面与情绪|一句话结论)|\n\s*\*\*[^*]{2,12}\*\*|^##\s|\Z)", body)
     if m:
         txt = " ".join(l.strip().lstrip("-* ").strip() for l in m.group(1).splitlines() if l.strip())
         return txt[:600]
@@ -607,7 +630,8 @@ def save_prev_brief(title_date: str, body: str, session: str = "premarket", boar
         "date": title_date,
         "session": session,
         "board_date": board_date,
-        "call": _extract_section(body, ("今日推演", "今日定调", "一句话结论")),
+        "call": (_extract_section(body, ("一句话结论",))
+                 or _extract_section(body, ("今日推演", "今日定调"))),
         "mainline": _extract_section(body, ("主线博弈", "昨日主线", "主线")),
         "watch": _extract_section(body, ("全局风险", "右侧风险", "风险与证伪", "风险")) or _extract_section(body, ("今日观察", "观察")),
         "scenario": _extract_scenario(body),

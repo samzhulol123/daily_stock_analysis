@@ -1043,6 +1043,12 @@ def _trend_section(lines: list[str]) -> str:
         # split on ｜ into segments
         segs = [s.strip() for s in txt.split("｜") if s.strip()]
         name = segs[0].replace("**", "") if segs else txt
+        # Model often writes 链条 inside the name parens: 消费（链条：内需）
+        m_chain = re.search(r"[（(]\s*链条\s*[:：]\s*([^）)]+)[）)]", name)
+        chain_in_name = m_chain.group(1).strip() if m_chain else ""
+        if m_chain:
+            name = (name[:m_chain.start()] + name[m_chain.end():]).strip()
+        name = re.sub(r"[（(]\s*[）)]", "", name).strip()
         # take rating from segments
         rating = ""
         phase = ""
@@ -1069,6 +1075,8 @@ def _trend_section(lines: list[str]) -> str:
                 confirm = re.sub(r"^确认\s*[:：]?\s*", "", s)
             elif "推翻" in s or "失效" in s:
                 invalid = re.sub(r"^(?:推翻|失效)\s*[:：]?\s*", "", s)
+        if not chain and chain_in_name:
+            chain = chain_in_name
         # rating chip
         if "强" in rating:
             chip = '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:800;color:#b91c1c;background:#fee2e2;margin-right:4px">评级·强</span>'
@@ -1124,7 +1132,11 @@ def _weekly_section(lines: list[str]) -> str:
     lead: list[str] = []
     rows: list[str] = []
     for l in clean:
-        if re.match(r"^(?:结论|总结|总述|一句话|本周)", l) and "｜" not in l:
+        # Lead sentence: starts with 结论/总结/总述/一句话/本周/开头 and has no ｜ field,
+        # or is a plain sentence without any ｜ (no card fields at all).
+        if ("｜" not in l and re.match(r"^(?:结论|总结|总述|一句话|本周|开头|导语)", l)) or \
+                ("｜" not in l and not l.lstrip("-* ").startswith("**") and len(l) < 90 and
+                 not re.match(r"^[^-*]", l)):
             lead.append(l)
         else:
             rows.append(l)
