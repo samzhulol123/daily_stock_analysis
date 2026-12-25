@@ -808,6 +808,14 @@ def build(options: dict | None = None) -> dict:
         except Exception as exc:  # noqa: BLE001
             errors.append(f"long trend: {exc}")
 
+    # 09 多周期：月线定方向、周线定买点（weekly/monthly bars, not just daily noise).
+    week_trend: dict = {}
+    if not options.get("no_global"):
+        try:
+            week_trend = sources.week_month_trend(industries + concepts)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"week trend: {exc}")
+
     # Weekend-aware window: Friday evening -> Monday morning is ~60h; on Mondays (and
     # after holidays) widen the cut-off so weekend news is not dropped.
     now_c = now_cst()
@@ -1164,6 +1172,7 @@ def build(options: dict | None = None) -> dict:
         "global_markets": global_markets,
         "team_volume": team_volume,
         "long_trend": long_trend,
+        "week_trend": week_trend,
         "market_regime": market_regime(market, indices),
         "overseas_policy_shock": overseas_policy_shock(tagged, industries, clean_concepts),
         "single_leader_warnings": [w for w in (

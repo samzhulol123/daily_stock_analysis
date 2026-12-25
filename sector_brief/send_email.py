@@ -1050,8 +1050,14 @@ def _trend_section(lines: list[str]) -> str:
         evidence = ""
         confirm = ""
         invalid = ""
+        month_txt = ""
+        week_txt = ""
         for s in segs[1:]:
-            if "阶段" in s:
+            if s.startswith(("月线", "月")):
+                month_txt = re.sub(r"^月线?\s*[:：]?\s*", "", s)
+            elif s.startswith(("周线", "周")):
+                week_txt = re.sub(r"^周线?\s*[:：]?\s*", "", s)
+            elif "阶段" in s and not month_txt and not week_txt:
                 phase = re.sub(r"^阶段\s*[:：]?\s*", "", s)
             elif "链条" in s:
                 chain = re.sub(r"^链条\s*[:：]?\s*", "", s)
@@ -1084,6 +1090,11 @@ def _trend_section(lines: list[str]) -> str:
         phase_html = ""
         if phase:
             phase_html = f'<span style="font-size:11.5px;color:#475569;margin-right:6px">阶段：{html.escape(phase)}</span>'
+        # 月线 / 周线 chips (multi-timeframe: 月线定方向, 周线定时机)
+        if month_txt:
+            phase_html += f'<span style="display:inline-block;padding:1px 7px;border-radius:4px;font-size:11px;font-weight:700;color:#3730a3;background:#eef2ff;margin-right:4px">月线 {html.escape(month_txt)}</span>'
+        if week_txt:
+            phase_html += f'<span style="display:inline-block;padding:1px 7px;border-radius:4px;font-size:11px;font-weight:700;color:#0f766e;background:#ecfdf5;margin-right:4px">周线 {html.escape(week_txt)}</span>'
         ev_html = _sentiment_spans(_bold_boards(_dir_span(_inline(evidence)))) if evidence else ""
         rows_html = ""
         if ev_html:
@@ -1095,6 +1106,74 @@ def _trend_section(lines: list[str]) -> str:
         out.append(
             f'<div style="margin:6px 0;padding:9px 11px;background:#fafaff;border-radius:8px;border-left:3px solid {bar}">'
             f'<div style="font-size:13.5px;font-weight:700;color:#0f172a;margin-bottom:2px">{_inline(name)} {chip}{chain_html}{phase_html}</div>'
+            + rows_html + '</div>'
+        )
+    return "".join(out)
+
+
+def _weekly_section(lines: list[str]) -> str:
+    """Render 10 周度布局: lead + weekly plan cards (本周动作 / 布局方式 / 止损 / 观察点) + 不碰清单.
+
+    Expected row: **方向名**｜周线：…｜本周动作：布局/等回踩/不碰｜布局方式：…｜止损：…｜观察点：…
+    """
+    if not lines:
+        return ""
+    clean = [l.strip() for l in lines if l.strip()]
+    if not clean:
+        return ""
+    lead: list[str] = []
+    rows: list[str] = []
+    for l in clean:
+        if re.match(r"^(?:结论|总结|总述|一句话|本周)", l) and "｜" not in l:
+            lead.append(l)
+        else:
+            rows.append(l)
+    out = []
+    if lead:
+        out.append(
+            '<div style="margin:6px 0 8px;padding:9px 12px;background:#ecfdf5;border-left:4px solid #0d9488;border-radius:6px">'
+            f'<div style="font-size:12px;font-weight:700;color:#0f766e;margin-bottom:2px">本周一句话</div>'
+            f'<div style="font-size:13px;line-height:1.65;color:#115e59">{_sentiment_spans(_bold_boards(_dir_span(_inline(" ".join(lead)))))}</div></div>'
+        )
+    for r in rows:
+        txt = r.lstrip("-* ").strip()
+        segs = [s.strip() for s in txt.split("｜") if s.strip()]
+        name = segs[0].replace("**", "") if segs else txt
+        week = action = how = stop = watch = ""
+        for s in segs[1:]:
+            if s.startswith("周线"):
+                week = re.sub(r"^周线\s*[:：]?\s*", "", s)
+            elif "本周动作" in s or s.startswith("动作"):
+                action = re.sub(r"^(?:本周)?动作\s*[:：]?\s*", "", s)
+            elif "布局方式" in s or s.startswith("方式"):
+                how = re.sub(r"^(?:布局)?方式\s*[:：]?\s*", "", s)
+            elif "止损" in s:
+                stop = re.sub(r"^止损\s*[:：]?\s*", "", s)
+            elif "观察" in s:
+                watch = re.sub(r"^观察点?\s*[:：]?\s*", "", s)
+        if "不碰" in action or "不碰" in txt or "回避" in action:
+            chip = '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:800;color:#047857;background:#d1fae5;margin-right:4px">本周·不碰</span>'
+            bar = "#059669"
+        elif "等回踩" in action or "观察" in action:
+            chip = '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:800;color:#92400e;background:#fef3c7;margin-right:4px">本周·等回踩</span>'
+            bar = "#d97706"
+        elif "布局" in action:
+            chip = '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:800;color:#b91c1c;background:#fee2e2;margin-right:4px">本周·布局</span>'
+            bar = "#dc2626"
+        else:
+            chip = ""
+            bar = "#94a3b8"
+        week_html = f'<span style="display:inline-block;padding:1px 7px;border-radius:4px;font-size:11px;font-weight:700;color:#0f766e;background:#ecfdf5;margin-right:4px">周线 {html.escape(week)}</span>' if week else ""
+        rows_html = ""
+        if how:
+            rows_html += f'<div style="font-size:12.5px;line-height:1.6;color:{TEXT};margin-top:3px">布局方式：{_sentiment_spans(_bold_boards(_dir_span(_inline(how))))}</div>'
+        if stop:
+            rows_html += f'<div style="font-size:11.5px;line-height:1.55;color:#7f1d1d;margin-top:2px">止损：{_sentiment_spans(_bold_boards(_dir_span(_inline(stop))))}</div>'
+        if watch:
+            rows_html += f'<div style="font-size:11.5px;line-height:1.55;color:#475569;margin-top:2px">观察点：{_sentiment_spans(_bold_boards(_dir_span(_inline(watch))))}</div>'
+        out.append(
+            f'<div style="margin:6px 0;padding:9px 11px;background:#f0fdfa;border-radius:8px;border-left:3px solid {bar}">'
+            f'<div style="font-size:13.5px;font-weight:700;color:#0f172a;margin-bottom:2px">{_inline(name)} {chip}{week_html}</div>'
             + rows_html + '</div>'
         )
     return "".join(out)
@@ -1327,6 +1406,9 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
         elif "趋势" in title:
             badge = ('<span style="display:inline-block;margin-left:6px;padding:1px 8px;border-radius:999px;'
                      'background:#eef2ff;color:#4338ca;font-size:11px;font-weight:700;vertical-align:middle">长期·趋势</span>')
+        elif "周度" in title:
+            badge = ('<span style="display:inline-block;margin-left:6px;padding:1px 8px;border-radius:999px;'
+                     'background:#ecfdf5;color:#0f766e;font-size:11px;font-weight:700;vertical-align:middle">周·布局</span>')
         title = re.sub(r"\s*[（(][^）)]*[）)]\s*$", "", title).strip()
         out = _section_head(num, title, badge=badge)
         clean = [_strip_bullet(l) for l in lines]
@@ -1336,11 +1418,18 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
             return out + _yesterday_and_global(clean)
         if title in ("三件大事", "重要大事", "重要大事（含政策）", "重要大事(含政策)"):
             return out + _numbered_with_policy(clean)
+        # NOTE: 趋势主线/周度布局 must be matched BEFORE the generic "主线" check below,
+        # otherwise "09 趋势主线" is captured by `if "主线" in title` and rendered as 05.
         if "趋势主线" in title or title in ("趋势", "大方向"):
             legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
-                      '7 大方向的长期趋势（3~6 个月视角）：60/120 日技术面 + 20 日资金 + 政策/消息面综合评级；与每日短线区分，避免追涨杀跌。</div>')
+                      '7 大方向的长周期趋势：月线定方向（主）+ 周线定时机 + 20日资金/政策催化；与每日短线区分，避免追涨杀跌。</div>')
             raw_lines = [_strip_bullet(l) if not (l.startswith("__SUB__") or l.startswith("__FORECAST__")) else l for l in lines]
             return out + legend + _trend_section(raw_lines)
+        if "周度布局" in title or title in ("周度", "周线布局"):
+            legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
+                      '按周操作的计划：本周布局哪条、等哪条、不碰哪些；一周做一次，周中不因一天涨跌改方向。</div>')
+            raw_lines = [_strip_bullet(l) if not (l.startswith("__SUB__") or l.startswith("__FORECAST__")) else l for l in lines]
+            return out + legend + _weekly_section(raw_lines)
         if "主线" in title:
             raw_lines = [_strip_bullet(l) if not (l.startswith("__SUB__") or l.startswith("__FORECAST__")) else l for l in lines]
             return out + _mainline_debate(raw_lines)
@@ -1392,11 +1481,6 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
                       '石油/黄金/锂电资源等大宗与资源：只看位置与资金，不与科技主线抢位置；每行末尾给"能不能跟"。</div>')
             raw_lines = [_strip_bullet(l) if not (l.startswith("__SUB__") or l.startswith("__FORECAST__")) else l for l in lines]
             return out + legend + _commodity_section(raw_lines)
-        if "趋势主线" in title or title in ("趋势", "大方向"):
-            legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
-                      '7 大方向的长期趋势（3~6 个月视角）：60/120 日技术面 + 20 日资金 + 政策/消息面综合评级；与每日短线区分，避免追涨杀跌。</div>')
-            raw_lines = [_strip_bullet(l) if not (l.startswith("__SUB__") or l.startswith("__FORECAST__")) else l for l in lines]
-            return out + legend + _trend_section(raw_lines)
         if title == "隔夜外盘":
             return out + _data_rows(clean)
         if title == "政策与消息面":

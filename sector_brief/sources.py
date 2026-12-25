@@ -1149,6 +1149,143 @@ LONG_TREND_THEMES = [
 ]
 
 
+def _period_bars(code: str, period: str, count: int = 80) -> list[dict]:
+    """Weekly/monthly bars from Tencent qfq kline. period: 'week' or 'month'."""
+    key = "qfq" + period
+    url = (f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={code},{period},,,{count},qfq")
+    try:
+        raw = http(url, timeout=15)
+        if not raw.lstrip().startswith(b"{"):
+            return []
+        data = json.loads(raw.decode("utf-8", "replace"))
+        k = (data.get("data") or {}).get(code) or {}
+        rows = k.get(key) or k.get(period) or []
+        out = []
+        for r in rows:
+            if len(r) < 6:
+                continue
+            try:
+                out.append({"date": r[0], "open": float(r[1]), "close": float(r[2]),
+                            "high": float(r[3]), "low": float(r[4]), "volume": float(r[5])})
+            except (TypeError, ValueError):
+                continue
+        return out
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _period_metrics(code: str, period: str, count: int = 80) -> dict:
+    """Weekly/monthly trend metrics: close vs MA, returns, phase, score."""
+    rows = _period_bars(code, period, count)
+    if len(rows) < 12:
+        return {}
+    closes = [r["close"] for r in rows]
+    close = closes[-1]
+    n = len(rows)
+
+    def ret(k: int):
+        return round((close / closes[-1 - k] - 1) * 100, 2) if n > k else None
+
+    ma10 = round(sum(closes[-10:]) / 10, 3) if n >= 10 else None
+    ma20 = round(sum(closes[-20:]) / 20, 3) if n >= 20 else None
+    ma30 = round(sum(closes[-30:]) / 30, 3) if n >= 30 else None
+    hi = max(r["high"] for r in rows[-40:]) if n >= 40 else max(r["high"] for r in rows)
+    lo = min(r["low"] for r in rows[-40:]) if n >= 40 else min(r["low"] for r in rows)
+    dd = round((close / hi - 1) * 100, 1) if hi else None
+    score = 50.0
+    r1 = ret(1) or 0.0
+    r5 = ret(5) or 0.0
+    r10 = ret(10) or 0.0
+    score += max(-15, min(15, r1 * 0.4))
+    score += max(-20, min(20, r5 * 0.6))
+    score += max(-20, min(20, r10 * 0.3))
+    if ma10 and close >= ma10:
+        score += 8
+    if ma20 and close >= ma20:
+        score += 12
+    if ma30 and close >= ma30:
+        score += 8
+    if dd is not None:
+        score += max(-15, min(10, (dd + 15) * 0.4))
+    score = max(0, min(100, round(score, 1)))
+    above10 = bool(ma10 and close >= ma10)
+    above20 = bool(ma20 and close >= ma20)
+    above30 = bool(ma30 and close >= ma30)
+    if r5 > 3 and above10 and above20:
+        phase = "上升趋势"
+    elif r5 > 0 and above10:
+        phase = "修复中"
+    elif r5 < -3 and not above10:
+        phase = "下跌趋势"
+    else:
+        phase = "底部震荡"
+    return {
+        "date": rows[-1]["date"], "close": round(close, 3),
+        "ret1": ret(1), "ret5": ret(5), "ret10": ret(10),
+        "ma10": ma10, "ma20": ma20, "ma30": ma30,
+        "above_ma10": above10, "above_ma20": above20, "above_ma30": above30,
+        "dd40": dd, "phase": phase, "score": score,
+    }
+
+
+def week_month_trend(boards: list[dict]) -> dict:
+    """Weekly/monthly multi-timeframe block for 09 (月线定方向 / 周线定买点).
+
+    Daily briefs produce daily churn (backtest: 06 low-buy next-day -0.95%, 25% win on
+    real briefs 12-18..12-24). Every day for 8 days the user switched directions.
+    So we also track each of the 7 themes on weekly and monthly bars: monthly decides
+    whether the trend is worth owning; weekly decides timing (pullback/breakout);
+    daily (05/06) is only execution. A weekly buy point only counts if the monthly
+    phase is not 下跌趋势.
+    """
+    # Fetch all theme ETFs' weekly/monthly bars concurrently (one request per ETF+period),
+    # otherwise 7 themes x ~2.4 ETFs x 2 periods serially takes ~2 min.
+    import concurrent.futures as _cf
+    jobs: list[tuple[str, str, str]] = []
+    for t in LONG_TREND_THEMES:
+        for code, label in t["etfs"]:
+            jobs.append((code, label, "week"))
+            jobs.append((code, label, "month"))
+    results: dict[tuple[str, str], dict] = {}
+    with _cf.ThreadPoolExecutor(max_workers=8) as ex:
+        futs = {ex.submit(_period_metrics, code, period, 80 if period == "week" else 60): (code, period)
+                for code, _, period in jobs}
+        for fut in _cf.as_completed(futs):
+            key = futs[fut]
+            try:
+                results[key] = fut.result()
+            except Exception:  # noqa: BLE001
+                results[key] = {}
+    out = []
+    for t in LONG_TREND_THEMES:
+        kws = t["keywords"]
+        matched = [b for b in boards if any(k in (b.get("name") or "") for k in kws)]
+        uniq = {}
+        for b in matched:
+            uniq.setdefault(b.get("name"), b)
+        matched = sorted(uniq.values(), key=lambda r: -(r.get("main") or 0))[:6]
+        best_w, best_m = None, None
+        for code, label in t["etfs"]:
+            w = results.get((code, "week")) or {}
+            m = results.get((code, "month")) or {}
+            if w:
+                w = {"code": code, "name": label, **w}
+                if best_w is None or (w.get("score") or 0) > (best_w.get("score") or 0):
+                    best_w = w
+            if m:
+                m = {"code": code, "name": label, **m}
+                if best_m is None or (m.get("score") or 0) > (best_m.get("score") or 0):
+                    best_m = m
+        out.append({
+            "theme": t["theme"], "chain": t["chain"],
+            "week": best_w or {}, "month": best_m or {},
+            "boards": [r.get("name") for r in matched[:4]],
+        })
+    # Rank by monthly score (long-term direction) then weekly score (timing).
+    out.sort(key=lambda x: (-((x.get("month") or {}).get("score") or 0), -((x.get("week") or {}).get("score") or 0)))
+    return {"themes": out, "as_of": None}
+
+
 def _trend_metrics(code: str, days: int = 130) -> dict:
     """Long-horizon metrics for one ETF: 20/60/120d returns, MAs, 120d drawdown, position."""
     rows = _tencent_kline_bars(code, days=days)
@@ -1220,6 +1357,17 @@ def fetch_long_trend(boards: list[dict]) -> list[dict]:
 
     boards: all industries+concepts rows for today (used to aggregate theme flow/breadth).
     """
+    import concurrent.futures as _cf
+    codes = [(code, label) for t in LONG_TREND_THEMES for code, label in t["etfs"]]
+    daily: dict[str, dict] = {}
+    with _cf.ThreadPoolExecutor(max_workers=8) as ex:
+        futs = {ex.submit(_trend_metrics, code): code for code, _ in codes}
+        for fut in _cf.as_completed(futs):
+            code = futs[fut]
+            try:
+                daily[code] = fut.result()
+            except Exception:  # noqa: BLE001
+                daily[code] = {}
     out = []
     for t in LONG_TREND_THEMES:
         kws = t["keywords"]
@@ -1234,7 +1382,7 @@ def fetch_long_trend(boards: list[dict]) -> list[dict]:
         main20 = round(sum(r.get("main20") or 0 for r in matched), 1) if matched else None
         best = None
         for code, label in t["etfs"]:
-            m = _trend_metrics(code)
+            m = daily.get(code) or {}
             if not m:
                 continue
             ph = trend_phase(m)
