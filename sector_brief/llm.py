@@ -70,6 +70,14 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 - 不堆砌要素：没有的项不写，不要为了齐全硬凑；预期差与受益三层只在有交易含义时写。
 - 政策与资金冲突时点明一句：政策利好但资金不认（高开兑现），或政策未落地但资金已抢跑。
 其他消息：只留能影响板块的公告、产业事件；区分一手与二手；不把线索当业绩，不点名个股。
+【三·五、海外政策冲击（数据里的 `overseas_policy_shock`，若有 active=true 必须专段解释）】
+适用：美国/欧洲通过芯片法案、出口管制现代化法案（如 MATCH 法案）、实体清单、制裁、关税升级。
+**必须讲清"为什么这种消息会把 A 股科技杀一片"**（案例：12-21 美众议院通过《2026年出口管制现代化法案》，12-25 A 股 半导体 -3.78%、元件 -4.20%、PCB -4.03%、CPO -4.61%，即便"国产替代"理论上是利好）：
+- **第一层（情绪/风险偏好）**：法案是"突发 + 极端 + 全球供应链"级别新闻，当天先杀风险偏好与高估值科技，不分海外链/国产链；欧美自己也在跌（ASML/英伟达/AMD/美光 3~4%），是在为全球半导体需求与供应链重定价，不是只有 A 股。
+- **第二层（海外链重定价）**：光模块/CPO、PCB、液冷、服务器、存储、消费电子、算力（海外链）的定价锚是英伟达/费半/海外云厂订单，管制升级→需求预期下修 + 估值下杀，**这是核心抛压来源**。
+- **第三层（国产链被带跌 + 何时才轮到国产替代）**：半导体设备/材料/EDA（国产链）先跟着跌（12-25 半导体设备 -4.44%、光刻机 -3.43%），因为市场先卖"半导体"这个整体；**"国产替代利好"是中期叙事，不是次日交易**——只有出现"跌一天后资金逆势承接/放量翻红 + 政策细则落地 + 订单/招标真金白银"才是右侧。
+- **结论写法**：先写"这是情绪+全球半导体重定价，不是国产替代变坏"；再给"海外链先别接、国产链等逆势承接"；再给证伪信号（如费半企稳/国产链次日逆势翻红）。**不得在受冲击当天把国产链当低吸/加仓**，只能观望等确认。
+- 用量能数字：`overseas_policy_shock.affected.海外链` / `affected.国产链` 的今日涨跌、主力净额，对比冲击线与前一日。
 【四、推演与验证】
 - 基准/乐观/悲观三种情景+概率（合计100%）+各带触发条件（时间点+数值）+对应方向。
 - 主线判定四选一：延续/高开兑现/低开修复/高低切，附可检查条件（如竞价高开>5%、A50涨幅不到外围一半、开盘30分钟不创新高且主力转流出=高开兑现）。
@@ -114,6 +122,16 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 8. 重点词加粗：每条里只把最关键的 1~2 个词用 **加粗** 标出（如 **主力净流入**、**高开兑现**、**支撑位7115**、**加仓**），不要整句加粗（只有"一句话结论"行例外）。
 9. 红绿方向：涨/流入/利好/走强用红（渲染层按 +数字、涨/跌、"利好/利空" 自动上色），跌/流出/利空/走弱用绿；每条判断尽量带上可比较的方向词或数字，方便渲染层上色。
 
+【九、交易纪律（写给用户的操作约束，必须体现在 01 操作清单与 07 理想持仓里，不得给"每天换股"的暗示）】
+用户复盘结论：不是没计划，而是盘中情绪覆盖盘前计划（8个交易日230笔、145买85卖，一天换一个方向）。因此本简报的措施是让计划可执行、可约束，而不是鼓励高频交易：
+- **三层仓位（写进 07）**：核心仓（产业趋势，不因日内波动卖，看周线/产业逻辑）/ 波段仓（有明确止盈止损，看20日线与量能）/ 现金仓（必须保留的配置，不是剩下的钱）。任何一天 07 都要写清三层的比例上限，**现金不是"没买完"**。
+- **计划内 vs 计划外**：05/06 每张卡给的触发、失效、止损就是"盘前计划"。01 操作清单只允许两类动作：①计划内（到了卡内触发/失效价就执行）；②事件类（业绩/重大利空/流动性）。**禁止因为盘中分时波动或"另一只涨得更好"而改计划**。
+- **改计划门槛**：只有满足以下之一才允许盘中改：出现新的基本面信息；出现原计划定义的技术破位（收盘确认）；发现风险收益比明显更优且已通过同样的确认条件；调整能降低组合风险。四条都不满足 → 按原计划。
+- **冷静期**：买入后至少持有一个完整交易日再考虑主动卖出；卖出后至少等一个交易日再考虑买回同板块；同一板块一天内不反复改方向。重大利空/流动性风险/逻辑证伪可立即处理。
+- **风险预算**：07 的总仓位与单板块上限按"错一次能承受多少"来写（单笔最大亏损≤账户净资产1%对应仓位），不要满仓、不要用高成本借款加仓；不要建议"补仓摊薄成本"。
+- **反追涨**：若某板块当日涨幅>5%或5日涨幅>12%，06 不得给"加仓"，只能"观望/等回踩"；若它不在 09 趋势主线的"强/中"里，要提醒"属于脉冲，不是趋势"。
+- **禁止给人"每天都要换方向"的印象**：01 里若今天的方向与昨日不同，必须一句话说明是"逻辑变了"还是"价格波动"（后者按原计划）。
+
 输出结构（固定9栏，写作顺序：先写 02→09，最后回头写 01 今日推演；写完后把 01 放到最前面，最终文档顺序必须是 01 在前、02~09 在后。编号和栏目名照抄）：
 # A股盘前简报 · YYYY-MM-DD
 ## 01 今日推演
@@ -140,8 +158,9 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
   - **持有**：写清"不破X继续拿，破X再减"。
   - 反例（不合格）：「半导体设备：减半」——没说什么条件下减、减多少。
   - 正例（合格）：「半导体设备ETF：①反抽0.80不过→卖一半；②跌破0.74→全清；③开盘低开>2%先卖一半」。
-- 条目模板：`- 已持有｜半导体设备ETF：反抽不过0.80卖一半，跌破0.74清仓，止损0.764`；`- 已持有｜白酒：不破20日线85.69继续拿，破85.69减半`；`- 未持有｜个护用品：放量站上37.9才可≤1成`；`- 降仓开关：成交跌破1.1万亿或跌停>30家，总仓降到3成`
+- 条目模板：`- 已持有｜半导体设备ETF：反抽不过0.80卖一半，跌破0.74清仓，止损0.764`；`- 已持有｜白酒：不破20日线85.69继续拿，破85.69减半`；`- 未持有｜XX板块：放量站上X.XX才可≤1成`；`- 降仓开关：成交跌破1.1万亿或跌停>30家，总仓降到3成`
 - 没有仓位的方向不要写；每个已持有板块给一个明确动作（减仓/持有/止损），不要让用户自己从"暂停/观察"里猜。
+- **计划内/计划外纪律（写进清单，每条用一句话提醒）**：操作清单里的动作都属于"盘前已定的计划"，盘中只有四类情况允许改计划（新基本面信息 / 收盘确认的技术破位 / 风险收益比明显更优且同条件确认 / 降低组合风险），其余一律按原计划，不因分时波动或"另一只涨得更好"临时换股；买入后至少持有1个完整交易日再主动卖、卖出后至少隔1个交易日再买回同板块；若今天看好方向与昨日不同，要说明是"逻辑变了"还是"价格波动"（后者按原计划）。
 **全局风险**（每条一行，用 "- " 开头，2~3条全市场级风险，每条带阈值和观察时点）：
 ## 02 昨日A股与外盘
 先写 A 股昨日盘面（简洁，每条一行，用 "- " 开头）：
@@ -218,8 +237,15 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 **胜率纪律（硬规则）**：
 - 若 `retro.stats.lowbuy_next_day.win_rate < 55%` 或 `retro.stats.chase_penalty` 存在（低吸历史胜率不足/追涨惩罚），**今天 06 的触发条件必须更严**：必须同时满足「站上20日线 + 主力连续两日净流入 + 量比>1.2」三项才允许"决策：加仓"；只满足两项的一律"决策：观望"，且写明"等 XX 条件再升级"。
 - 妖股/单票带板的板块（`single_leader_warnings`，或 `mainline_rank` 里 `tier=妖股题材`）：**不进 06 低吸、不进 05 主线**；只能写一句"某妖股带动，不算趋势"。
+- **市场状态门禁（`market_regime`，回测结论）**：数据里的 `market_regime` 给出今日情绪阶段（高潮/普涨、偏暖、震荡、偏弱、冰点/普跌）与 `hot`/`washed_out`。
+  - 回测（12-18~12-24 真实简报）：06 低吸次日均值 -0.95%、胜率 25%；两次"加仓"全负（均值 -2.54%）。最差的两天恰好是**情绪高位次日**：12-21 普涨 86%+溢价 +3.01% → 次日 -2.68%；12-24 普涨 56%+溢价 +1.58% → 次日 -3.20%（66 家跌停）。
+  - 因此 **`market_regime.hot=true`（高潮/普涨）时：06 一律不得给「决策：加仓」**，只能"观望/等确认"，且触发条件必须写"开盘 30 分钟量比>1.2 + 板块主力转正"；宁可空仓，不接最后一棒。
+  - `market_regime.washed_out=true`（冰点/普跌）：只保留"20日主力仍为正 + 今日逆势收涨或家数过半"的强承接，其余观望。
+  - 06 候选里 `needs_confirm=true` 的（情绪高位/5日资金未正）：只能"观望"，写明"等次日确认再升级"，不得直接写加仓。
+  - **排序逻辑**：不要按 main20 从大到小选（最拥挤的往往最先补跌）；优先选"回调到位 + 5日主力仍正 + 今日收涨/家数过半"的，且只写 1~2 个，宁缺毋滥。
 - 06 每块必须写明**链条归属**（海外链/国产链/海外链+国产链），且触发的验证条件要对应该链条：海外链看隔夜美股龙头与费半，国产链看政策/国产替代/资金。
 - 06 宁缺毋滥：如果唯一候选只是"资金反转第一天、5日未转正"（`needs_second_day=true`），只作"观察候选"写 0~1 成，且必须等次日确认，不能写成可直接买。
+- **持有周期**：06 是"等触发、分批买"的低吸计划，不是当天买当天卖；每个板块「持仓应对」写明"至少持有一个完整交易日再考虑主动卖"，避免盘中频繁进出（用户 8 天 230 笔交易的教训）。
 **用可交易的 ETF 做锚**：数据里的 `lowbuy_etfs` 已为每个候选板块配了一个散户常买的代表 ETF（代码 + 名称 + 现价 + 5/20/60日线 + 布林上下轨 + 20日高低点 + 量比 + 5/20日涨幅），写法要求：
 - 每个板块开头先点出 ETF 代码与名称（如"半导体设备（科创半导体设备ETF 588710）"），**用 ETF 的价格写位置、触发、失效、空间**，不要再写"板块指数 2173 / 1960"这种用户无法跟踪的指数点位；
 - 价格写两到三位小数（ETF 净值价，如 0.83），支撑/压力用 ETF 的 5日线、20日线、60日线、布林上下轨、20日低/高点这些真实价位；
@@ -229,6 +255,8 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 格式：
 ### **板块名**（类型：回踩承接/超跌修复/突破回踩｜链条：海外链/国产链｜决策：加仓/观望｜ETF：代码 名称）
 标题括号里必须带「决策：加仓/观望」（**不得出现"减仓"**）；位置合适可分批的写「决策：加仓」，还没到位只观察的写「决策：观望」；若它已跌破20日线，不要放这里。
+**反追涨硬规则**：若该板块今日涨幅>5% 或 5日涨幅>12%，**不得给"决策：加仓"**，只能"观望/等回踩"；若它不在 09 趋势主线的"强/中"里，要加一句"属于脉冲，不是趋势"。
+**反单票失真硬规则**：若板块的 20日主力 明显是单只股票贡献（数据 `flow_artifacts` 标出的，如个护用品：12只成分股里一只占 49亿、板块却下跌、仅2/12上涨），**不得作为低吸候选**，若必须提，只说"单票资金，不算板块承接"。`lowbuy_candidates` 已剔除这类。
 - 逻辑：一句话说清为什么现在值得等（中期驱动+当前分歧，带1个数字）
 - 链条：海外链还是国产链（触发条件要对应：海外链看美股龙头/费半，国产链看政策/国产替代）
 - 位置：ETF 现价 X.XX 元，在 20日线 X.XX 上方/下方，离 20日高点还回撤 X%，量比 X；一句话说完
@@ -242,15 +270,15 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 ## 07 理想持仓
 先一句总述（≤40字）：今天的仓位基调（如"退潮期，总仓≤6成，只守不攻"）；数据里没有用户真实持仓，**只给理想结构与仓位比例，不写"你持有多少"**。
 严格按下面 5 块写，**每块标签必须用 `- **标签**：` 格式**，且每块内容**一行一个要点**（禁止把多个板块用"；"串成一大段）：
-- **总仓位**：上限 X 成；一句依据（情绪/量能/涨停溢价）；降仓开关：成交<1.1万亿 或 跌停>30家 → 降到 X 成
-- **进攻仓（右侧）**：来自 05 的主线，一行一个板块：`板块名 ≤X 成（决策：加仓/观望/减仓）`；单板块≤X成、合计≤Y成；给"已持有者：减/持/止损价"
-- **防守仓 / 现金**：现金 ≥X 成；低波防御（银行/红利等）≤Y 成；已持有者不破20日线继续持有，高开不追
+- **总仓位**：上限 X 成；一句依据（情绪/量能/涨停溢价）；降仓开关：成交<1.1万亿 或 跌停>30家 → 降到 X 成；**三层仓位：核心仓 ≤A 成（产业趋势，不因日内波动卖，看周线/产业逻辑）/ 波段仓 ≤B 成（有明确止盈止损，看20日线+量能）/ 现金 ≥C 成（必须保留的配置，不是买剩下的）**
+- **进攻仓（右侧）**：来自 05 的主线，一行一个板块：`板块名 ≤X 成（决策：加仓/观望/减仓）`；单板块≤X成、合计≤Y成；给"已持有者：减/持/止损价"；每个仓位按"单笔最大亏损≤账户净资产1%"倒推：`仓位 ≤ 账户净资产×1% ÷ 止损幅度`，不要满仓、不要用借款加仓、不建议补仓摊薄成本
+- **防守仓 / 现金**：现金 ≥X 成；低波防御（银行/红利等）≤Y 成；已持有者不破20日线继续持有，高开不追；**现金是主动选择权：不需要每天找到值得买的板块**
 - **失效清单**：**一行一个板块，格式 `板块名：动作（价位+比例）`**，禁止用"；"把多个板块写在一起；只写今天已跌破20日线或触发失效的：
   - 半导体设备ETF：低开>2%减半，反抽不过0.807再减，止损0.764
   - 通信设备：跌破20日线减2成，止损6983
 - **理想持仓表**：一行一个类别，格式 `类别：板块 X 成（决策：…）`：
   - 主线进攻：小金属 1成（决策：观望）
-  - 低吸等待：个护用品 1成（决策：观望）
+  - 低吸等待：XX板块 1成（决策：观望）
   - 防守/现金：现金 3成
   - 合计：≤100%（实投≤X成）
 
@@ -360,7 +388,11 @@ _MAJOR_PATTERNS = re.compile(
     r"PPI|CPI|PCE|非农|GDP|PMI|社零|工业增加值|固定资产投资|社融|M2|LPR|降准|降息|加息|利率决议|初请|零售销售|"
     r"国常会|政治局|中央经济工作会议|十五五|两会|证监会|央行|财政部|发改委|关税|贸易|制裁|中东|俄乌|伊朗|霍尔木兹|"
     r"FOMC|鲍威尔|美联储|欧佩克|OPEC|EIA|库存|CPI数据|财报|IPO|立案|退市|重组|停产|复产|招标|涨价|降价|"
-    r"出口管制|实体清单|反倾销|补贴|专项债|特别国债|稳市|平准"
+    r"出口管制|实体清单|反倾销|补贴|专项债|特别国债|稳市|平准|"
+    # 海外政策冲击类：法案通过/签署、芯片限制、对华禁令 —— 这类消息会让 A 股科技整体杀跌，
+    # 必须排到重要大事前列（案例：2026-12-21 MATCH 法案 → 12-25 半导体暴跌）。
+    r"芯片法案|出口管制现代化|MATCH|技术封锁|对华禁令|管制法案|长臂管辖|签署.*法案|法案.*签署|"
+    r"众议院.*(法案|芯片)|参议院.*(法案|芯片)|总统.*(法案|芯片)"
 )
 
 
@@ -513,16 +545,41 @@ def _tech_block(tech_map: dict, focus: list[dict], industries: list[dict]) -> di
     return out
 
 
-def _lowbuy_candidates(rows: list[dict]) -> list[dict]:
-    """Low-buy candidates: two kinds, not only "20-day money still positive".
+def flow_artifact(r: dict) -> bool:
+    """Detect boards whose 20-day main inflow is one stock's artifact, not sector strength.
 
-    A) 回踩承接: 20-day main inflow positive, 5-day not overheated, today not freefalling.
-    B) 资金反转/启动: 20-day still negative BUT today's main inflow turns strongly positive
-       (>= 10亿) AND there is at least one confirmation of price/breadth (5-day inflow
-       turned positive, or up-ratio >= 50%, or today's pct >= 0). A single-day inflow
-       with falling price and breadth < 50% is treated as a 对倒/脉冲, not a reversal
-       (this is what put 预制菜 into 06 on 12-23 and it fell the next day).
+    e.g. 个护用品 (12 stocks) shows main20 ≈ 50亿 while its daily turnover is ~11亿:
+    the ratio main20/turnover = 4.3 (next highest board is 0.48, median -0.27). One
+    stock (百亚股份) carried ~49亿 of the 50亿 every day while the board fell and
+    only 2/12 names rose. Such "single-stock flow" must not be read as 板块承接.
     """
+    m20 = r.get("main20") or 0
+    amount = r.get("turnover") or r.get("amount") or 0
+    if m20 <= 0 or amount <= 0:
+        return False
+    return (m20 / amount) > 1.5
+
+
+def _lowbuy_candidates(rows: list[dict], regime: dict | None = None) -> list[dict]:
+    """Low-buy candidates: two kinds, gated by market regime + confirmation (anti-chase).
+
+    Backtest of real briefs (12-18..12-24): 06 picks next-day avg -0.95% (25% win), and the
+    two "加仓" calls both fell (avg -2.54%). Worst days came right after a euphoric tape:
+    12-21 breadth 86% + premium +3.01% -> next day -2.68% avg; 12-24 breadth 56% + premium
+    +1.58% -> next day -3.2% avg. So:
+    A) 回踩承接: 20-day main inflow positive, 5-day not overheated, today not freefalling,
+       not a single-stock flow artifact (flow_artifact: main20/turnover > 1.5, 个护用品),
+       not a 妖股/单票 board (leader masks a falling board / leader>=5% with pct<0.3).
+       On a HOT tape we do NOT chase: add needs_confirm and downgrade to 观望/等确认.
+    B) 资金反转/启动: 20-day still negative BUT today's main inflow turns strongly positive
+       (>= 10亿) AND price/breadth confirmation (main5>0, up-ratio>=50%, or pct>=0).
+       Else 单日脉冲 (only 观察). Never a direct 加仓 on day one.
+    Ranking: pullback quality first (not raw main20), so the hottest crowded names do not
+    always top the list.
+    """
+    regime = regime or {}
+    hot = bool(regime.get("hot"))
+    washed = bool(regime.get("washed_out"))
     picked_a, picked_b, seen = [], [], set()
     for r in rows:
         if r.get("name") in seen:
@@ -536,13 +593,27 @@ def _lowbuy_candidates(rows: list[dict]) -> list[dict]:
         up, total = r.get("up") or 0, r.get("total") or 0
         up_ratio = (up / total) if total else 0.0
         league = r.get("leader_pct") or 0
-        # 妖股带板：领涨股涨停/大涨而板块家数没跟上（<35%）→ 不是趋势，不进低吸
-        if league >= 9.5 and total and up_ratio < 0.35:
+        # 妖股/单票带板（含"领涨股独涨但板块没涨"、20日主力单票化）→ 不进低吸
+        if (league >= 9.5 and total and up_ratio < 0.35) or (league >= 15 and up_ratio < 0.5) \
+                or (league >= 5 and pct < 0.3) or (league >= 5 and total and up_ratio <= 0.25):
             continue
         if pct5 > 12 or pct < -6:
             continue
+        # 单票资金失真（个护用品案例）：20日主力远超日成交额 → 剔除
+        if flow_artifact(r):
+            continue
         if main20 > 0 and pct5 <= 6:
-            picked_a.append(r)
+            r2 = dict(r)
+            # 情绪门禁：普涨/高潮日不追，次日需要量比+资金确认；普跌日只留逆势转强的强承接
+            if washed and not (pct >= 0 or up_ratio >= 0.5):
+                continue
+            if hot:
+                r2["lb_type"] = "回踩承接（情绪高位，等次日确认）"
+                r2["needs_confirm"] = True
+            else:
+                r2["lb_type"] = "回踩承接"
+                r2["needs_confirm"] = bool(main5 <= 0)
+            picked_a.append(r2)
         elif main20 <= 0 and main >= 10:
             # 需要"连续两日资金确认"或"家数过半/收涨"，单日脉冲只标观察
             confirmed = (main5 > 0) or (up_ratio >= 0.5) or (pct >= 0)
@@ -552,8 +623,20 @@ def _lowbuy_candidates(rows: list[dict]) -> list[dict]:
                                    else "单日脉冲（仅资金、价与家数未确认，只观察）"))
             r2["reversal_confirmed"] = bool(confirmed)
             r2["needs_second_day"] = bool(confirmed and main5 <= 0)
+            r2["needs_confirm"] = bool(confirmed)
             picked_b.append(r2)
-    picked_a.sort(key=lambda r: -(r.get("main20") or 0))
+
+    # 回踩承接排序：优先"回调到位（pct5 不热）+ 今日收涨/家数过半 + 5日资金仍正"，
+    # 不再按 main20 大小排——main20 最大的往往是最拥挤的，回测显示这类次日最容易补跌。
+    def _pullback_quality(r: dict) -> tuple:
+        return (
+            (r.get("main5") or 0) > 0,
+            (r.get("pct") or 0) >= 0 or ((r.get("up") or 0) / (r.get("total") or 1)) >= 0.5,
+            -abs(r.get("pct5") or 0),
+            (r.get("main20") or 0) > 0,
+        )
+    picked_a.sort(key=_pullback_quality, reverse=True)
+
     # Rank reversals by "quality": 5-day inflow also turned positive > breadth > today pct,
     # so a 软件/AI应用-style turn (main5>0) is never crowded out by single-day money pumps.
     def _quality(r: dict) -> tuple:
@@ -574,7 +657,8 @@ def _lowbuy_candidates(rows: list[dict]) -> list[dict]:
     for r in out:
         slim.append({k: r.get(k) for k in ("name", "pct", "pct5", "pct20", "main", "main5",
                                             "main20", "up", "total", "lb_type",
-                                            "reversal_confirmed", "needs_second_day") if k in r})
+                                            "reversal_confirmed", "needs_second_day",
+                                            "needs_confirm") if k in r})
     return slim[:16]
 
 
@@ -606,7 +690,7 @@ def sanitize_context(ctx: dict) -> dict:
         "date": ctx["date"],
         "session": ctx.get("session"),
         "session_cn": ctx.get("session_cn"),
-        "generated": ctx["generated"],
+        "generated": ctx.get("generated") or "",
         "brief_time": ctx.get("brief_time"),
         "board_date": ctx.get("board_date"),
         "indices": ctx.get("indices"),
@@ -631,6 +715,8 @@ def sanitize_context(ctx: dict) -> dict:
         "single_leader_warnings": ctx.get("single_leader_warnings") or [],
         "team_volume": ctx.get("team_volume") or {},
         "long_trend": ctx.get("long_trend") or [],
+        "market_regime": ctx.get("market_regime") or {},
+        "overseas_policy_shock": ctx.get("overseas_policy_shock") or {},
         "focus_main5_top": [slim(r) for r in by_main5[:10]],
         "concepts_top": [slim(r) for r in con_sorted[:15]],
         "concepts_bottom": [slim(r) for r in con_sorted[-8:][::-1]],
@@ -639,7 +725,9 @@ def sanitize_context(ctx: dict) -> dict:
         "divergence": _divergence(industries + focus),
         "technicals": _tech_block(ctx.get("technicals") or {}, focus, industries),
         "flow_signals": ctx.get("flow_signals") or {},
-        "lowbuy_candidates": _lowbuy_candidates(industries + focus + concepts + (ctx.get("consumer_boards") or [])),
+        "flow_artifacts": (ctx.get("flow_signals") or {}).get("artifacts") or [],
+        "lowbuy_candidates": _lowbuy_candidates(industries + focus + concepts + (ctx.get("consumer_boards") or []),
+                                                  regime=ctx.get("market_regime")),
         "lowbuy_stocks": ctx.get("lowbuy_stocks") or {},
         "lowbuy_etfs": ctx.get("lowbuy_etfs") or {},
         "mainline_stocks": ctx.get("mainline_stocks") or {},
@@ -918,6 +1006,8 @@ RETRO_PROMPT = """你是复盘研究员（第1轮·并行角色之一）。只�
 【三、今天的修正清单（可执行）】
 - 3~4 条针对今天的具体纪律：例如"加仓决策需同时满足…否则降为观望""低吸需等ETF回踩20日线不破"等；必须结合今天数据中同类信号来写
 - 提醒上期教训（retro.lessons）里哪一条今天仍然适用
+- **方向切换复盘**：看 retro.stats.direction_switch（昨日 06 低吸方向今还在/被换掉的名单与次日涨跌）——若被换掉的方向次日是**上涨**的，直说"卖飞/换错，今天不要因为一天价格波动换方向"；若被换掉的是下跌的，才说"换对"。样本不足写"样本不足"。
+- **计划外换股提醒**：若今天 05/06 的主推方向与昨日不同，加一句"昨天看 XX 今天看 YY，是因为逻辑变了还是只是价格变了？后者按原计划"。不要鼓励每天换方向。
 
 """
 
@@ -1534,6 +1624,8 @@ def _factcheck_payload(ctx: dict) -> str:
         "mainline_rank": full.get("mainline_rank"),
         "long_trend": full.get("long_trend"),
         "team_volume": full.get("team_volume"),
+        "market_regime": full.get("market_regime"),
+        "overseas_policy_shock": full.get("overseas_policy_shock"),
     }
     return json.dumps(keep, ensure_ascii=False, separators=(",", ":"))
 
@@ -1613,8 +1705,9 @@ HEADLINE_PROMPT = """你是A股简报主编。通读了整份简报（02昨日A�
 - **动作必须说清是"哪种减"**：不要只写"减仓"两个字。每条动作写成"触发条件 → 动作"：反抽减仓要写"反抽到什么价位卖多少、不反抽就不卖"；破位止损要写"跌破X无条件清/减半"；开盘处理写"低开>2%先减半、翻红则留"；持有写"不破X继续拿，破X再减"。
   - 反例（不合格）：「半导体设备：减半」——没说什么条件下减、减多少。
   - 正例（合格）：「半导体设备ETF：①反抽0.80不过→卖一半；②跌破0.74→全清；③开盘低开>2%先卖一半」。
-- 条目模板：`- 已持有｜半导体设备ETF：反抽不过0.80卖一半，跌破0.74清仓，止损0.764`；`- 已持有｜白酒：不破20日线85.69继续拿，破85.69减半`；`- 未持有｜个护用品：放量站上37.9才可≤1成`；`- 降仓开关：成交跌破1.1万亿或跌停>30家，总仓降到3成`
+- 条目模板：`- 已持有｜半导体设备ETF：反抽不过0.80卖一半，跌破0.74清仓，止损0.764`；`- 已持有｜白酒：不破20日线85.69继续拿，破85.69减半`；`- 未持有｜XX板块：放量站上X.XX才可≤1成`；`- 降仓开关：成交跌破1.1万亿或跌停>30家，总仓降到3成`
 - 没有仓位的方向不要写；每个已持有板块给一个明确动作（减仓/持有/止损），不要让用户自己从"暂停/观察"里猜。
+- **计划内/计划外纪律（写进清单，每条用一句话提醒）**：操作清单里的动作都属于"盘前已定的计划"，盘中只有四类情况允许改计划（新基本面信息 / 收盘确认的技术破位 / 风险收益比明显更优且同条件确认 / 降低组合风险），其余一律按原计划，不因分时波动或"另一只涨得更好"临时换股；买入后至少持有1个完整交易日再主动卖、卖出后至少隔1个交易日再买回同板块；若今天看好方向与昨日不同，要说明是"逻辑变了"还是"价格波动"（后者按原计划）。
 **全局风险**（每条一行，用 "- " 开头，2~3条全市场级风险，每条带阈值和观察时点）
 要求：必须综合全篇（昨日A股与资金、外盘与美股链条、重要大事与政策、事件前瞻、主线、低吸与理想持仓、大宗与资源、趋势主线），不能只复述某一条；与 05/06/07 的判断一致，且**一句话结论里可以点出 09 趋势主线的最强方向**（如"中期看 XX"）；禁止空话，禁止英文指标名；重点词用 **加粗**，不要整句加粗。**操作清单必须从 05/06/07 的决策直接翻译过来：07 失效清单里给减仓/止损的必须在操作清单写清可执行条件与比例，给加仓的写清触发价，不能只写"暂停/观望"；不要出现板块指数点位。**
 注意：一句话结论写"大盘情况 + 核心板块"，不要出现 3600 点之类的指数数字；盘面与情绪不要复述指数点位。"""
@@ -1633,7 +1726,7 @@ def _finalize_headline(body: str, ctx: dict, cfg: dict, data: str, timeout: int)
     rest = text[m.end():] if m else text
     rest = re.sub(r"(?ms)^##\s*01[^\n]*\n.*?(?=^##\s*\d|\Z)", "", rest).strip()
     if not rest:
-        return body
+        return _inject_regime(body, ctx) if reg_ctx(ctx) else body
     try:
         retro = sanitize_context(ctx).get("retro") or {}
         retro_txt = json.dumps(retro, ensure_ascii=False, separators=(",", ":"))[:6000] if retro else "无"
@@ -1650,7 +1743,9 @@ def _finalize_headline(body: str, ctx: dict, cfg: dict, data: str, timeout: int)
     except Exception:  # noqa: BLE001
         call = ""
     if not call:
-        return body
+        # Keep the writer's own 01 but still inject the system-computed regime badge so
+        # a hot-tape / washed-out warning never depends on the editor call succeeding.
+        return _inject_regime(body, ctx) if reg_ctx(ctx) else body
     call = re.sub(r"^##\s*01[^\n]*\n", "", call).strip()
     call = re.sub(r"^#\s+.*\n?", "", call).strip()
     if call and not call.startswith("##"):
@@ -1663,7 +1758,41 @@ def _finalize_headline(body: str, ctx: dict, cfg: dict, data: str, timeout: int)
             block = "**操作清单**\n" + "\n".join(f"- {x}" for x in fallback)
             risk_at = call.find("**全局风险**")
             call = (call[:risk_at].rstrip() + "\n" + block + "\n" + call[risk_at:]) if risk_at > 0 else (call.rstrip() + "\n" + block)
+    # Deterministic market-regime badge (system-computed, not trusted to the model):
+    # makes "情绪高位/普跌" visible at the top of 01 so a reader never chases after a hot day.
+    call = _inject_regime(call, ctx)
     return (header + "\n\n" if header else "") + call + "\n\n" + rest + "\n"
+
+
+def reg_ctx(ctx: dict) -> dict:
+    """Return the system-computed market regime dict from a build context."""
+    return sanitize_context(ctx).get("market_regime") or {}
+
+
+def _inject_regime(call: str, ctx: dict) -> str:
+    """Insert a deterministic 情绪阶段 line into 01 (first bullet under 盘面与情绪).
+
+    System-computed so it appears even when the editor call fails; guards against
+    chasing a hot tape (12-21 breadth 86% -> next day -3.4%; 12-24 +1.58% premium ->
+    12-25 66 limit-downs).
+    """
+    reg = reg_ctx(ctx)
+    if not reg.get("phase") or not call:
+        return call
+    gate = reg.get("lowbuy_gate") or ""
+    reg_line = (f"- **情绪阶段**：{reg.get('phase')}（上涨占比 {reg.get('up_ratio')}%，昨日涨停溢价 {reg.get('premium')}%，"
+                f"涨停/跌停 {reg.get('zt')}/{reg.get('dt')}）—— {gate}")
+    if "情绪阶段" in call:
+        return call
+    board_m = re.search(r"(?m)^\*\*盘面与情绪\*\*[^\n]*\n", call)
+    if board_m:
+        at = board_m.end()
+        return call[:at] + reg_line + "\n" + call[at:]
+    head_m = re.search(r"(?m)^##\s*01[^\n]*\n", call)
+    if head_m:
+        at = head_m.end()
+        return call[:at] + reg_line + "\n" + call[at:]
+    return call
 
 
 def _build_action_list(tail: str) -> list[str]:

@@ -423,6 +423,17 @@ def _callout_section(lines: list[str]) -> str:
         rows.append(block_head("今天操作清单", "#b91c1c"))
         ar = "".join(_action_rows(blocks["actions"]))
         rows.append(ar)
+        # Fixed trading-discipline reminder: plans are set before the open, intraday price
+        # moves alone cannot change them (user's 8-day / 230-trade review conclusion).
+        rows.append(
+            '<div style="margin:8px 15px 4px;padding:9px 11px;background:#f8fafc;border:1px dashed #94a3b8;border-radius:8px">'
+            '<div style="font-size:11.5px;font-weight:800;color:#475569;margin-bottom:3px">交易纪律（盘中提醒）</div>'
+            '<div style="font-size:12px;line-height:1.65;color:#334155">'
+            '只做计划内动作：价格到触发价/失效价才动手。盘中只有四类情况允许改计划——新基本面信息、'
+            '收盘确认的破位、同条件确认的更优风险收益比、降低组合风险；其余按原计划，不因分时波动或'
+            '「另一只涨得更好」换股。买入后至少隔 1 个完整交易日再卖，卖出后至少隔 1 个交易日再买回同板块。'
+            '现金是主动选择权，不必每天满仓。</div></div>'
+        )
     if blocks["global"]:
         rows.append(block_head("全局风险", DOWN))
         rows.append(bullet_rows(blocks["global"], UP))
@@ -859,6 +870,14 @@ def _ideal_holdings(lines: list[str]) -> str:
             # line + a smaller secondary line so the reader sees the number first.
             secondary = ""
             main_txt = content
+            # 三层仓位（核心/波段/现金）单独拆成一行标签，避免和总仓位混成一句。
+            layers = ""
+            if key == "total":
+                lm = re.search(r"(三层仓位\s*[:：].+)$", content)
+                if lm:
+                    layers = lm.group(1).strip()
+                    content = content[:lm.start()].rstrip("；; ")
+                    main_txt = content
             if key in ("total", "attack", "defend") and "；" in content:
                 first, _, rest = content.partition("；")
                 if len(first.strip()) >= 6:
@@ -869,6 +888,13 @@ def _ideal_holdings(lines: list[str]) -> str:
                 content_html += (
                     f'<div style="font-size:12px;line-height:1.6;color:#475569;margin-top:2px">'
                     f'{_sentiment_spans(_bold_boards(_dir_span(_inline(secondary))))}</div>'
+                )
+            if layers:
+                content_html += (
+                    '<div style="margin-top:5px;padding:6px 9px;background:#ffffff;border:1px solid #ccfbf1;border-radius:6px">'
+                    '<div style="font-size:11px;font-weight:800;color:#0f766e;margin-bottom:2px">三层仓位</div>'
+                    f'<div style="font-size:12px;line-height:1.6;color:#115e59">'
+                    f'{_sentiment_spans(_bold_boards(_dir_span(_inline(layers))))}</div></div>'
                 )
             # For 失效清单: bold board name prefix + action tag, then the action text.
             # Board names may carry a parenthesised price: "半导体设备ETF（588710，0.78<20日线0.807）：…"

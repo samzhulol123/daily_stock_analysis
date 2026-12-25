@@ -412,6 +412,33 @@ def compute_stats(log: list[dict], window: int = 24) -> dict:
             "低吸推荐次日亏损比例偏高，说明左侧买得太早或选错方向，需要更严格的触发确认"
             if lb_pcts and sum(1 for x in lb_pcts if x < 0) / len(lb_pcts) >= 0.45 else None
         ),
+        # 换方向成本：昨日 06 的低吸方向次日表现 vs 今日新推方向，用来提示"不要因为
+        # 昨天提示的没涨就换方向"。只在有相邻两期记录时才有值。
+        "direction_switch": _direction_switch(recent),
+    }
+
+
+def _direction_switch(recent: list[dict]) -> dict | None:
+    if len(recent) < 2:
+        return None
+    prev, cur = recent[-2], recent[-1]
+    prev_lb = [x.get("board") for x in (prev.get("lowbuy") or []) if x.get("board")]
+    cur_lb = [x.get("board") for x in (cur.get("lowbuy") or []) if x.get("board")]
+    held = [b for b in prev_lb if b in cur_lb]
+    dropped = [b for b in prev_lb if b not in cur_lb]
+    if not dropped and not held:
+        return None
+    prev_ret = {}
+    for x in prev.get("lowbuy") or []:
+        r = x.get("etf_pct") if x.get("etf_pct") is not None else x.get("board_pct")
+        if x.get("board") and r is not None:
+            prev_ret[x["board"]] = round(float(r), 2)
+    return {
+        "prev_board_date": prev.get("board_date"),
+        "kept": held[:6],
+        "dropped": dropped[:6],
+        "dropped_next_day": {b: prev_ret[b] for b in dropped[:6] if b in prev_ret},
+        "note": "被换掉的昨日低吸方向次日涨跌如上；若为正=卖飞/换错，若为负=换对。用来提醒别因一天价格波动换方向。",
     }
 
 

@@ -205,28 +205,48 @@ def chain_of(row: dict) -> str:
 def single_leader_warning(rows: list[dict], name: str) -> dict | None:
     """Detect boards whose move is driven by a single 妖股/领涨股 (e.g. 预制菜+东方海洋).
 
-    We only have the board's leader name/leader_pct and up/total, so flag when:
-    - the leader is at/near limit-up (>=9.5%) while breadth is weak (up/total < 35%), or
-    - the leader's pct is >= 15% (妖股特征) — the board is not a trend, just one stock.
+    Signals (any one is enough, all cheap from board-level fields):
+    - leader at/near limit-up (>=9.5%) while breadth is weak (up/total < 35%);
+    - leader >= 15% (妖股特征) without broad participation (up-ratio < 50%);
+    - leader up hard (>=5%) while the board is barely positive / falling (leader masks a
+      falling board), or breadth <= 25% with a rising leader;
+    - 20-day main inflow is a single-stock artifact (main20 >> turnover, see flow_artifact)
+      — 个护用品 case: 50亿 from one stock while 2/12 names rose and the board fell.
     Returns a compact warning dict for the prompt or None.
     """
     row = next((r for r in rows if r.get("name") == name), None)
     if not row:
         return None
     lp = row.get("leader_pct") or 0
+    pct = row.get("pct") or 0
+    main20 = row.get("main20") or 0
+    turnover = row.get("turnover") or 0
     up, total = row.get("up") or 0, row.get("total") or 0
     ratio = (up / total) if total else 0
-    # 只有"领涨股涨停/大涨但板块家数没跟上"才算妖股带板；板块普涨（家数>=50%）时
-    # 领涨股涨20%只是强分支龙头，不算妖股（避免把机器人/汽配误杀）。
+    reason = ""
+    # 1) 领涨股涨停/大涨但板块家数没跟上
     if lp >= 9.5 and ratio < 0.35:
-        return {
-            "board": name,
-            "leader": row.get("leader") or "",
-            "leader_pct": lp,
-            "up_ratio": round(ratio * 100, 1),
-            "warning": "单一妖股/领涨股主导，板块内家数未跟上——按妖股题材处理，不当主线/低吸",
-        }
-    return None
+        reason = "领涨股涨停/大涨但板块家数未跟上"
+    # 2) 妖股特征：领涨股涨 15%+ 但家数不过半
+    elif lp >= 15 and ratio < 0.5:
+        reason = "领涨股涨超15%而家数不过半，妖股特征"
+    # 3) 领涨股独涨掩盖板块下跌：领涨 >=5% 而板块本身在跌，或家数<=25%
+    elif lp >= 5 and pct < 0.3:
+        reason = "领涨股独涨但板块整体没涨（单票撑着）"
+    elif lp >= 5 and ratio <= 0.25:
+        reason = "领涨股大涨但仅<=25%家数上涨（普涨不成立）"
+    # 4) 20日主力是单票资金（20日主力远超日成交额）
+    elif main20 > 0 and turnover > 0 and main20 / turnover > 1.5:
+        reason = "20日主力远超日成交额，疑似单票资金（不是板块承接）"
+    if not reason:
+        return None
+    return {
+        "board": name,
+        "leader": row.get("leader") or "",
+        "leader_pct": lp,
+        "up_ratio": round(ratio * 100, 1),
+        "warning": f"{reason}——按妖股/单票题材处理，不当主线/低吸，次日验证前不追",
+    }
 
 
 def mainline_eligible(row: dict) -> dict:
@@ -268,13 +288,21 @@ def mainline_eligible(row: dict) -> dict:
     # Only 大科技子分支 (primary) and 消费 (secondary) can be a mainline candidate;
     # a single reason or a big outflow is not enough.
     eligible = kind in ("大科技子分支", "消费") and len(reasons) >= 2 and main > -20
-    # 妖股带板：领涨股涨幅异常高（>=15%）或涨停+家数弱（<35%）→ 该板块多半是妖股/单票驱动，
-    # 不是趋势主线（用户案例：预制菜+东方海洋，板块被一只妖股拉起来，次日暴跌）。
+    # 妖股带板：领涨股涨停/大涨而家数没跟上、领涨股独涨掩盖板块下跌、或 20日主力是单票资金
+    # → 不是趋势主线（案例：预制菜+东方海洋、个护用品+百亚股份单票 50 亿）。
     league = row.get("leader_pct") or 0
     up_ratio = (up / total) if up and total else 0.0
-    single_leader = bool(league >= 9.5 and up_ratio < 0.35)
+    single_leader = bool(
+        (league >= 9.5 and up_ratio < 0.35)
+        or (league >= 15 and up_ratio < 0.5)
+        or (league >= 5 and pct < 0.3)
+        or (league >= 5 and up_ratio <= 0.25)
+        or (main20 > 0 and row.get("turnover") and (main20 / row["turnover"]) > 1.5)
+    )
     if single_leader:
         eligible = False
+        if "领涨股独涨" not in reasons and not any("妖股" in x for x in reasons):
+            reasons.append("妖股/单票主导")
     if eligible:
         tier = "主线候选"
     elif single_leader:
@@ -317,6 +345,135 @@ def mainline_board_rows(industries: list[dict], concepts: list[dict], limit: int
     others.sort(key=lambda x: -((x["pct"] or 0) * 2 + (x["main"] or 0) / 5))
     out = tech[:14] + cons[:6] + others[:4]
     return out[:limit]
+
+
+def overseas_policy_shock(news: list[dict], industries: list[dict], concepts: list[dict]) -> dict:
+    """Detect US/overseas policy shocks (chip bills, export controls, sanctions, tariffs) and
+    map them to A-share chains.
+
+    Case (2026-12-22/25): US Congress passed the 《2026年出口管制现代化法案》(MATCH Act) on 12-21;
+    ASML/Nvidia/SK Hynix/AMD fell 3-4%; A-share semis fell hard on 12-25 (半导体 -3.78%, 元件 -4.20%,
+    PCB -4.03%, CPO -4.61%), even though "国产替代" was supposed to be a positive logic. Why:
+    (a) 海外链 (光模块/CPO/PCB/存储/消费电子/算力) is repriced by overseas customers and SOX;
+    (b) 国产链 (半导体设备/材料) also falls because the market first prices the shock as
+        "全球半导体供应链 + 需求 / 风险偏好" and only later sorts out substitution winners;
+    (c) the "法案 → 国产替代利好" narrative is a medium-term story, not a next-day trade.
+    So we surface the shock + both chains' exposure and tell the model to explain this path.
+    """
+    kws = ("出口管制", "实体清单", "芯片法案", "出口管制现代化", "MATCH", "技术封锁", "制裁",
+           "关税", "芯片限制", "对华禁令", "管制法案", "长臂管辖")
+    hits: list[dict] = []
+    for it in news or []:
+        text = str(it.get("text") or "")
+        if not text:
+            continue
+        if any(k in text for k in kws):
+            hits.append({"time": it.get("time"), "source": it.get("source"), "text": text[:220]})
+    hits = hits[:6]
+    if not hits:
+        return {"active": False, "hits": []}
+
+    def by_names(rows: list[dict], keys: tuple[str, ...]) -> list[dict]:
+        out = []
+        for r in rows:
+            nm = r.get("name") or ""
+            if any(k in nm for k in keys):
+                out.append({"name": nm, "pct": r.get("pct"), "main": r.get("main"),
+                            "main5": r.get("main5"), "main20": r.get("main20")})
+        return sorted(out, key=lambda x: -(x.get("pct") or -99))[:6]
+
+    allrows = (industries or []) + (concepts or [])
+    overseas_chain = by_names(allrows, (
+        "光模块", "CPO", "PCB", "液冷", "消费电子", "存储", "HBM", "元件", "算力", "云计算", "服务器",
+        "半导体产业", "半导体材料", "光学光电子", "通信设备", "其他电子",
+    ))
+    domestic_chain = by_names(allrows, (
+        "半导体设备", "光刻", "刻蚀", "EDA", "国产软件", "信创", "军工", "商业航天", "半导体",
+    ))
+    return {
+        "active": True,
+        "hits": hits,
+        "affected": {
+            "海外链": overseas_chain,
+            "国产链": domestic_chain,
+        },
+        "note": ("海外政策冲击（法案/出口管制/制裁/关税）：先杀风险偏好与海外链估值，国产链短期也常被带跌；"
+                 "「国产替代利好」是中期叙事，不是次日交易。判断顺序：①冲击是否超预期/是否已提前反应 "
+                 "②海外链（费半/英伟达/ASML）跌了多少、A股是否已提前 ③国产链是否出现「跌一天就被资金抢」的逆势承接 "
+                 "④不要因为「长期利好国产替代」就在下跌当天低吸。"),
+    }
+
+
+def market_regime(market: dict, indices: list[dict] | None = None) -> dict:
+    """Coarse market regime for low-buy gating.
+
+    Backtest of real briefs (12-18..12-24): 06 low-buy picks next-day avg -0.95% / 25% win,
+    and the worst days were right after a euphoric breadth surge (12-21: up 86%, premium
+    +3.01 -> 12-22 crash; 12-24: up 56%, premium +1.58 -> 12-25 crash with 66 limit-downs).
+    So when the tape is hot (broad advance + positive premium + many limit-ups), low-buy
+    requires confirmation rather than chasing; when the tape is washed out (breadth<25%,
+    premium<0), only real money-in candidates qualify.
+    """
+    m = market or {}
+    up, down = m.get("up") or 0, m.get("down") or 0
+    total = up + down
+    up_ratio = (up / total) if total else 0.0
+    prem = m.get("yesterday_premium")
+    zt, dt = m.get("zt") or 0, m.get("dt") or 0
+    score = 0
+    reasons = []
+    if up_ratio >= 0.75:
+        score += 2
+        reasons.append(f"普涨({up_ratio*100:.0f}%上涨)")
+    elif up_ratio >= 0.55:
+        score += 1
+        reasons.append(f"偏暖({up_ratio*100:.0f}%上涨)")
+    elif up_ratio <= 0.25:
+        score -= 2
+        reasons.append(f"普跌({up_ratio*100:.0f}%上涨)")
+    elif up_ratio <= 0.45:
+        score -= 1
+        reasons.append(f"偏弱({up_ratio*100:.0f}%上涨)")
+    if prem is not None:
+        if prem >= 2:
+            score += 2
+            reasons.append(f"昨日涨停溢价{prem:+.2f}%偏高")
+        elif prem >= 1:
+            score += 1
+        elif prem <= -1:
+            score -= 2
+            reasons.append(f"昨日涨停溢价{prem:+.2f}%为负")
+        elif prem <= 0:
+            score -= 1
+    if zt >= 70:
+        score += 1
+    if dt >= 40:
+        score -= 2
+        reasons.append(f"跌停{dt}家")
+    if score >= 3:
+        phase = "高潮/普涨"
+    elif score >= 1:
+        phase = "偏暖"
+    elif score >= -1:
+        phase = "震荡"
+    elif score >= -3:
+        phase = "偏弱"
+    else:
+        phase = "冰点/普跌"
+    # hot: 普涨/偏暖 + 溢价偏高的日子 → 次日低吸必须等确认（回测：12-21 分数5、12-24 分数2
+    # 两天的 06 推荐次日分别是 -2.68% / -3.20%）。阈值取 2，宁可错过不可追高。
+    hot = score >= 2
+    washed = score <= -2
+    return {
+        "phase": phase, "score": score, "up_ratio": round(up_ratio * 100, 1),
+        "premium": prem, "zt": zt, "dt": dt,
+        "hot": hot, "washed_out": washed,
+        "lowbuy_gate": ("情绪高位(普涨/高溢价)后次日低吸容易接最后一棒：06 只能给「观望/等确认」，不得给「加仓」；"
+                        "必须等开盘 30 分钟量比>1.2 且板块主力转正" if hot else
+                        ("情绪冰点/普跌：只保留「20日主力仍为正 + 今日逆势收涨/家数过半」的强承接，"
+                         "其余一律观望" if washed else "情绪中性：按常规条件筛低吸")),
+        "reasons": reasons,
+    }
 
 
 def tag_news(items: list[dict]) -> list[dict]:
@@ -736,8 +893,8 @@ def build(options: dict | None = None) -> dict:
     today = {
         "date": snapshot_date,
         "generated": now_cst().strftime("%Y-%m-%d %H:%M"),
-        "industries": [{k: r[k] for k in ("name", "pct", "pct5", "pct20", "main5", "main", "main20", "up", "total", "leader")} for r in industries],
-        "concepts": [{k: r[k] for k in ("name", "pct", "pct5", "pct20", "main", "main5", "main20", "up", "total", "leader")}
+        "industries": [{k: r[k] for k in ("name", "pct", "pct5", "pct20", "main5", "main", "main20", "up", "total", "leader", "leader_pct", "turnover") if k in r} for r in industries],
+        "concepts": [{k: r[k] for k in ("name", "pct", "pct5", "pct20", "main", "main5", "main20", "up", "total", "leader", "leader_pct", "turnover") if k in r}
                      for r in clean_concepts],
         "indices": [{k: r[k] for k in ("name", "price", "pct", "amount")} for r in indices],
         "market": {k: market.get(k) for k in (
@@ -768,8 +925,17 @@ def build(options: dict | None = None) -> dict:
     # Representative ETF anchors for low-buy boards (tradable price levels for 06).
     lowbuy_etfs: dict[str, dict] = {}
     try:
+        def _lb_artifact(r: dict) -> bool:
+            t = r.get("turnover") or 0
+            return (r.get("main20") or 0) > 0 and t > 0 and (r.get("main20") or 0) / t > 1.5
+
+        def _lb_confirmed(r: dict) -> bool:
+            up, total = r.get("up") or 0, r.get("total") or 0
+            return (r.get("pct") or 0) >= 0 or (total > 0 and up / total >= 0.5)
+
         prelim_lb = [r for r in industries + focus + consumers
                      if (r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6
+                     and not _lb_artifact(r)
                      and not single_leader_warning(industries + clean_concepts, r.get("name") or "")]
         prelim_lb.sort(key=lambda r: -(r.get("main20") or 0))
         board_names = []
@@ -786,6 +952,7 @@ def build(options: dict | None = None) -> dict:
     try:
         prelim = [r for r in industries + focus + consumers
                   if (r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6
+                  and not _lb_artifact(r)
                   and not single_leader_warning(industries + clean_concepts, r.get("name") or "")]
         prelim.sort(key=lambda r: -(r.get("main20") or 0))
         seen_lb = set()
@@ -838,9 +1005,14 @@ def build(options: dict | None = None) -> dict:
             up, total = r.get("up") or 0, r.get("total") or 0
             return m5 > 0 or pct >= 0 or (total > 0 and up / total >= 0.5)
 
+        def _artifact(r: dict) -> bool:
+            t = r.get("turnover") or 0
+            return (r.get("main20") or 0) > 0 and t > 0 and (r.get("main20") or 0) / t > 1.5
+
         prelim2 = [r for r in industries + focus + consumers
                    if (((r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6)
                        or ((r.get("main") or 0) >= 10 and (r.get("pct5") or 0) <= 12 and _confirmed_reversal(r)))
+                   and not _artifact(r)
                    and not single_leader_warning(industries + clean_concepts, r.get("name") or "")]
         prelim2.sort(key=lambda r: -((r.get("main20") or 0) + (r.get("main") or 0) * 2))
         seen_lb2 = set(lowbuy_stocks.keys())
@@ -888,8 +1060,19 @@ def build(options: dict | None = None) -> dict:
         return "中性"
 
     flow_rows = []
+    flow_artifacts = []
     for r in industries + clean_concepts:
         label = classify_flow(r)
+        # 单个板块的 20日主力 远大于它的日成交额（如个护用品 50亿 vs 11亿，一只股票贡献）
+        # 且当天价格/家数不确认 → 标成"单票资金"，不列进持续净流入、不进低吸。
+        turnover = r.get("turnover") or 0
+        if (r.get("main20") or 0) > 0 and turnover > 0 and (r.get("main20") or 0) / turnover > 1.5:
+            flow_artifacts.append({
+                "name": r["name"], "main20": r.get("main20"), "turnover": turnover,
+                "pct": r.get("pct"), "up": r.get("up"), "total": r.get("total"),
+                "note": "20日主力远超日成交额，疑似单票主导，不算板块承接",
+            })
+            continue
         if label == "中性":
             continue
         flow_rows.append({
@@ -903,6 +1086,7 @@ def build(options: dict | None = None) -> dict:
         "probe": [x for x in flow_rows if x["type"] in ("单日试探（20日为负）", "5日回补（20日仍负）")][:8],
         "distribute": [x for x in flow_rows if x["type"] == "高位兑现"][:8],
         "crowded": [x for x in flow_rows if x["type"] == "价涨钱走（拥挤）"][:6],
+        "artifacts": flow_artifacts[:8],
     }
 
     # Session: premarket (before 09:30), midday (11:30-13:00), postmarket (after 15:00).
@@ -980,6 +1164,8 @@ def build(options: dict | None = None) -> dict:
         "global_markets": global_markets,
         "team_volume": team_volume,
         "long_trend": long_trend,
+        "market_regime": market_regime(market, indices),
+        "overseas_policy_shock": overseas_policy_shock(tagged, industries, clean_concepts),
         "single_leader_warnings": [w for w in (
             single_leader_warning(industries + clean_concepts, r["name"])
             for r in (mainline_rank + commodities + consumers)
