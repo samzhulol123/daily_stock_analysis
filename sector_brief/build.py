@@ -25,6 +25,7 @@ HISTORY = DATA / "history.json"
 NEWS_ARCHIVE = DATA / "news_archive.jsonl"
 NEWS_STATE = DATA / "news_state.json"
 PREV_BRIEF = DATA / "last_brief.json"
+WEEKLY_PLAN = DATA / "weekly_plan.json"
 
 # Broad/index-style concepts that pollute top/bottom concept lists.
 JUNK_CONCEPT_KEYS = (
@@ -590,6 +591,52 @@ def _extract_scenario(body: str) -> str:
         txt = " ".join(l.strip().lstrip("-* ").strip() for l in m.group(1).splitlines() if l.strip())
         return txt[:600]
     return _extract_section(body, ("今日推演", "推演"))
+
+
+def _iso_week(date_str: str) -> str:
+    """ISO year-week key (YYYY-Www) so weekly plans reset on Monday."""
+    try:
+        d = datetime.strptime(str(date_str)[:10], "%Y-%m-%d")
+        y, w, _ = d.isocalendar()
+        return f"{y}-W{w:02d}"
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def load_weekly_plan(board_date: str) -> dict:
+    """Last saved weekly plan for the same ISO week (for '本周计划不改' continuity)."""
+    if not WEEKLY_PLAN.exists() or not board_date:
+        return {}
+    try:
+        plan = json.loads(WEEKLY_PLAN.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {}
+    wk = _iso_week(board_date)
+    if not wk or plan.get("week") != wk:
+        return {}
+    return plan
+
+
+def save_weekly_plan(board_date: str, body: str) -> None:
+    """Persist this week's 10 周度布局 (first brief of the ISO week wins).
+
+    A weekly plan is meant to be executed for a week; keeping the first snapshot lets the
+    next day's brief see what was already decided so it does not flip direction on noise.
+    """
+    if not board_date or not body:
+        return
+    wk = _iso_week(board_date)
+    if not wk:
+        return
+    existing = load_weekly_plan(board_date)
+    if existing:
+        return  # keep the first plan of the week
+    m = re.search(r"(?ms)^##\s*10[^\n]*\n(.*?)(?=^##\s|\Z)", body)
+    if not m:
+        return
+    plan = {"week": wk, "board_date": board_date, "section": m.group(1).strip()[:2500]}
+    DATA.mkdir(parents=True, exist_ok=True)
+    WEEKLY_PLAN.write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 def load_prev_brief(title_date: str, session: str = "premarket", board_date: str = "") -> dict:
@@ -1204,6 +1251,7 @@ def build(options: dict | None = None) -> dict:
             for r in (mainline_rank + commodities + consumers)
         ) if w],
         "prev_brief": load_prev_brief(title_date, session, board_date=snapshot_date),
+        "weekly_plan": load_weekly_plan(snapshot_date),
         "retro": retro_ctx,
         "errors": errors,
         "history_days": len(history),
@@ -1233,6 +1281,11 @@ def build(options: dict | None = None) -> dict:
     body = body.replace("__SENT_利好__", "**利好**").replace("__SENT_利空__", "**利空**")
     report = body + "\n"
     save_prev_brief(title_date, body, session, board_date=snapshot_date)
+    # First brief of the ISO week saves the 10 周度布局 so later days inherit the plan.
+    try:
+        save_weekly_plan(snapshot_date, body)
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"weekly plan: {exc}")
     # Archive structured calls so the next closed session can score them against reality.
     if llm_used:
         try:

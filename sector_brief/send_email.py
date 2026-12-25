@@ -153,6 +153,7 @@ def _head_pills(raw: str) -> str:
     parts = [p for p in re.split(r"[｜|]", raw) if p.strip()]
     out = []
     decision = ""
+    decision_note = ""
     states = []
     etf = ""
     branch = ""
@@ -164,6 +165,9 @@ def _head_pills(raw: str) -> str:
             dm = re.match(r"(加仓|观望|减仓|持有|回避|低吸)", decision)
             if dm:
                 decision = dm.group(1)
+            nm = re.search(r"[（(]([^）)]+)[）)]", part)
+            if nm:
+                decision_note = nm.group(1).strip()
         elif part.startswith("ETF"):
             etf = re.sub(r"^ETF\s*[:：]?\s*", "", part).strip()
         elif part.startswith(("分支", "子分支")):
@@ -190,6 +194,11 @@ def _head_pills(raw: str) -> str:
         )
     if decision:
         out.append(_decision_pill(decision))
+        if decision_note:
+            out.append(
+                '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600;'
+                'color:#92400e;background:#fef3c7;margin:0 4px 0 0">' + html.escape(decision_note) + '</span>'
+            )
     if etf:
         # Keep the ETF chip short: "sh588710 科创半导体设备ETF华泰柏瑞" -> show code + short name;
         # a sentence like "暂无匹配ETF，以观察标的价位为锚" goes to a muted note pill instead.

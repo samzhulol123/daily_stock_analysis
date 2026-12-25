@@ -1150,33 +1150,69 @@ LONG_TREND_THEMES = [
 
 
 def _period_bars(code: str, period: str, count: int = 80) -> list[dict]:
-    """Weekly/monthly bars from Tencent qfq kline. period: 'week' or 'month'."""
+    """Weekly/monthly bars from Tencent qfq kline. period: 'week' or 'month'.
+
+    The qfq endpoint sometimes answers an HTML WAF challenge instead of JSON, so retry
+    and fall back to the unadjusted kline endpoint (same trick as _tencent_kline_bars).
+    """
     key = "qfq" + period
-    url = (f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={code},{period},,,{count},qfq")
-    try:
-        raw = http(url, timeout=15)
-        if not raw.lstrip().startswith(b"{"):
-            return []
-        data = json.loads(raw.decode("utf-8", "replace"))
-        k = (data.get("data") or {}).get(code) or {}
-        rows = k.get(key) or k.get(period) or []
-        out = []
-        for r in rows:
-            if len(r) < 6:
+    urls = [
+        f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={code},{period},,,{count},qfq",
+        f"https://web.ifzq.gtimg.cn/appstock/app/kline/kline?param={code},{period},,,{count}",
+    ]
+    for attempt, url in enumerate(urls + urls[:1]):  # one retry on the primary
+        try:
+            raw = http(url, timeout=15)
+            if not raw.lstrip().startswith(b"{"):
                 continue
-            try:
-                out.append({"date": r[0], "open": float(r[1]), "close": float(r[2]),
-                            "high": float(r[3]), "low": float(r[4]), "volume": float(r[5])})
-            except (TypeError, ValueError):
-                continue
-        return out
-    except Exception:  # noqa: BLE001
-        return []
+            data = json.loads(raw.decode("utf-8", "replace"))
+            k = (data.get("data") or {}).get(code) or {}
+            rows = k.get(key) or k.get(period) or []
+            out = []
+            for r in rows:
+                if len(r) < 6:
+                    continue
+                try:
+                    out.append({"date": r[0], "open": float(r[1]), "close": float(r[2]),
+                                "high": float(r[3]), "low": float(r[4]), "volume": float(r[5])})
+                except (TypeError, ValueError):
+                    continue
+            if out:
+                return out
+        except Exception:  # noqa: BLE001
+            continue
+    return []
+
+
+def _fix_split_gaps(rows: list[dict], thresh: float = 0.20) -> list[dict]:
+    """Adjust backward for ETF split/换份额 jumps (qfq sometimes misses them).
+
+    Case: sh588710 (科创半导体设备ETF) shows a -64.7% single-day drop on 2026-08-17 in
+    Tencent qfq data — that is a share split, not a real crash. Left uncorrected it made
+    ret120 ≈ -81% / dd120 ≈ -84% and dragged the whole 半导体 theme score to 0.
+    A single-day jump beyond ±thresh is treated as a split: multiply all earlier bars so
+    the jump disappears (keeps returns/MAs drawn from the adjusted series consistent).
+    """
+    if len(rows) < 2:
+        return rows
+    out = [dict(r) for r in rows]
+    for i in range(1, len(out)):
+        prev = out[i - 1]["close"]
+        cur = out[i]["close"]
+        if prev <= 0 or cur <= 0:
+            continue
+        chg = cur / prev - 1
+        if abs(chg) > thresh:
+            factor = cur / prev
+            for j in range(i):
+                for k in ("open", "close", "high", "low"):
+                    out[j][k] = round(out[j][k] * factor, 4)
+    return out
 
 
 def _period_metrics(code: str, period: str, count: int = 80) -> dict:
     """Weekly/monthly trend metrics: close vs MA, returns, phase, score."""
-    rows = _period_bars(code, period, count)
+    rows = _fix_split_gaps(_period_bars(code, period, count))
     if len(rows) < 12:
         return {}
     closes = [r["close"] for r in rows]
@@ -1264,21 +1300,52 @@ def week_month_trend(boards: list[dict]) -> dict:
         for b in matched:
             uniq.setdefault(b.get("name"), b)
         matched = sorted(uniq.values(), key=lambda r: -(r.get("main") or 0))[:6]
-        best_w, best_m = None, None
-        for code, label in t["etfs"]:
-            w = results.get((code, "week")) or {}
-            m = results.get((code, "month")) or {}
-            if w:
-                w = {"code": code, "name": label, **w}
-                if best_w is None or (w.get("score") or 0) > (best_w.get("score") or 0):
-                    best_w = w
-            if m:
-                m = {"code": code, "name": label, **m}
-                if best_m is None or (m.get("score") or 0) > (best_m.get("score") or 0):
-                    best_m = m
+
+        def agg(period: str) -> dict:
+            """Equal-weight aggregate across all ETFs of this theme (no cherry-pick).
+
+            Taking only the highest-score ETF made a theme look healthy whenever one of
+            its ETFs was hot (e.g. 传媒 while 软件 was falling). Equal weight + majority
+            phase reflects whether the direction as a whole is trending.
+            """
+            items = []
+            for code, label in t["etfs"]:
+                m = results.get((code, period)) or {}
+                if m:
+                    items.append({"code": code, "name": label, **m})
+            if not items:
+                return {}
+
+            def avg(key: str):
+                vals = [i.get(key) for i in items if i.get(key) is not None]
+                return round(sum(vals) / len(vals), 2) if vals else None
+
+            phases = [i.get("phase") for i in items if i.get("phase")]
+            # majority phase; tie -> 底部震荡 (conservative)
+            phase = max(set(phases), key=phases.count) if phases else None
+            if phases and phases.count(phase) < len(phases) / 2:
+                phase = "底部震荡"
+            score = avg("score")
+            if score is None and phases:
+                score = 0.0
+            return {
+                "date": items[0].get("date"), "close": None,
+                "ret1": avg("ret1"), "ret5": avg("ret5"), "ret10": avg("ret10"),
+                "ma10": None, "ma20": None, "ma30": None,
+                "above_ma10": sum(1 for i in items if i.get("above_ma10")) > len(items) / 2,
+                "above_ma20": sum(1 for i in items if i.get("above_ma20")) > len(items) / 2,
+                "above_ma30": sum(1 for i in items if i.get("above_ma30")) > len(items) / 2,
+                "dd40": avg("dd40"),
+                "phase": phase, "score": round(score, 1) if score is not None else None,
+                "etfs": [{"code": i["code"], "name": i["name"], "phase": i.get("phase"),
+                          "score": i.get("score"), "ret5": i.get("ret5")} for i in items],
+            }
+
+        w = agg("week")
+        m = agg("month")
         out.append({
             "theme": t["theme"], "chain": t["chain"],
-            "week": best_w or {}, "month": best_m or {},
+            "week": w, "month": m,
             "boards": [r.get("name") for r in matched[:4]],
         })
     # Rank by monthly score (long-term direction) then weekly score (timing).
@@ -1288,7 +1355,7 @@ def week_month_trend(boards: list[dict]) -> dict:
 
 def _trend_metrics(code: str, days: int = 130) -> dict:
     """Long-horizon metrics for one ETF: 20/60/120d returns, MAs, 120d drawdown, position."""
-    rows = _tencent_kline_bars(code, days=days)
+    rows = _fix_split_gaps(_tencent_kline_bars(code, days=days))
     if len(rows) < 25:
         return {}
     closes = [r["close"] for r in rows]
@@ -1380,20 +1447,41 @@ def fetch_long_trend(boards: list[dict]) -> list[dict]:
         main = round(sum(r.get("main") or 0 for r in matched), 1) if matched else None
         main5 = round(sum(r.get("main5") or 0 for r in matched), 1) if matched else None
         main20 = round(sum(r.get("main20") or 0 for r in matched), 1) if matched else None
-        best = None
+        items = []
         for code, label in t["etfs"]:
             m = daily.get(code) or {}
             if not m:
                 continue
             ph = trend_phase(m)
-            item = {"code": code, "name": label, **m, **ph}
-            if best is None or (item.get("score") or 0) > (best.get("score") or 0):
-                best = item
+            items.append({"code": code, "name": label, **m, **ph})
+
+        def avg(key: str):
+            vals = [i.get(key) for i in items if i.get(key) is not None]
+            return round(sum(vals) / len(vals), 2) if vals else None
+
+        # Equal-weight across the theme's ETFs (no cherry-pick): the old "best score" pick
+        # made a direction look strong whenever one of its ETFs was hot.
+        phs = [i.get("phase") for i in items if i.get("phase")]
+        phase = max(set(phs), key=phs.count) if phs else None
+        if phs and phase and phs.count(phase) < len(phs) / 2:
+            phase = "底部震荡"
+        agg = {
+            "code": items[0]["code"] if items else None, "name": "/".join(i["name"] for i in items[:2]),
+            "date": items[0].get("date") if items else None,
+            "close": None,
+            "ret20": avg("ret20"), "ret60": avg("ret60"), "ret120": avg("ret120"),
+            "ma60": None, "ma120": None,
+            "above_ma60": sum(1 for i in items if i.get("above_ma60")) > len(items) / 2 if items else False,
+            "above_ma120": sum(1 for i in items if i.get("above_ma120")) > len(items) / 2 if items else False,
+            "dd120": avg("dd120"), "pos120": avg("pos120"),
+            "phase": phase, "score": avg("score"),
+            "etfs": items,
+        }
         out.append({
             "theme": t["theme"], "chain": t["chain"],
             "board_pct": pct, "board_main": main, "board_main5": main5, "board_main20": main20,
             "boards": [r.get("name") for r in matched[:4]],
-            "etf": best,
+            "etf": agg,
         })
     out.sort(key=lambda x: -((x.get("etf") or {}).get("score") or 0))
     return out

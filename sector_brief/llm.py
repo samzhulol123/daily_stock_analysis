@@ -296,11 +296,12 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 - 石油、黄金、锂电/能源金属三类**每天必须出现**（哪怕只写"走势弱、不参与"），不要省略。
 
 ## 09 趋势主线（大方向 · 月线定方向）
-这一节回答"未来几个月什么大方向可能真赚钱"，**不要用一天涨跌判断**，必须用**月线+周线**的长周期数据，而不是日线。数据里的 `long_trend` 给的是 60/120 日日线技术面；`week_trend` 给的是同一批 7 大方向在**周线**（MA10/20/30、ret1/5/10、phase）和**月线**（MA10/20/30、ret1/5/10、phase、score）上的真实走势——**判断大方向优先看 month，次看 week**。
+这一节回答"未来几个月什么大方向可能真赚钱"，**不要用一天涨跌判断**，必须用**月线+周线**的长周期数据，而不是日线。数据里的 `long_trend` 给的是 60/120 日日线技术面；`week_trend` 给的是同一批 7 大方向在**周线**和**月线**上的真实走势——**判断大方向优先看 month，次看 week**。
+`week_trend.themes[].month` / `.week` 都是**该方向全部代表 ETF 的等权平均**（不是挑最高分那只）：`phase` 为多数派阶段（多数 ETF 一致才算，否则算底部震荡）、`score` 为均分、`ret1/ret5/ret10` 为均涨幅、`above_ma10/20/30` 为多数 ETF 是否站上该均线、`etfs[]` 是每只 ETF 的明细（phase/score/ret5）；`long_trend[].etf` 同样是多只 ETF 等权（带 `etfs[]` 明细和 `ret20/60/120、dd120、pos120`）。
 **综合评级（强/中/弱）必须同时用三类证据**：
-1. **月线（定方向，最重要）**：`week_trend.themes[].month` 的 phase（上升趋势/修复中/底部震荡/下跌趋势）、是否站上 month.ma10/ma20/ma30、month.ret5/ret10、month.dd40、month.score。
-2. **周线（定时机）**：`week_trend.themes[].week` 的 phase、是否站上 week.ma10/ma20、week.ret1/ret5；**周线破位（跌破周线 MA10 且 week.phase=下跌趋势）时，即使月线还行，也不能给"强"**。
-3. **资金 + 消息政策**：`long_trend` 的 board_main20 / board_main5（20日主力是否持续流入）+ news/major_events 里的中长期催化（产业趋势、订单、政策文件、国产替代、技术突破），不是一天的快讯；没有就写"无新增增量"。`long_trend[].etf` 仍可用来给日线位置（ret60/ret120、60/120日线、dd120）。
+1. **月线（定方向，最重要）**：`week_trend.themes[].month` 的 phase、`above_ma20`（多数 ETF 是否站上月线20）、month.ret5/ret10、month.dd40、month.score；看 `etfs[]` 明细判断是不是"一条线里有的强有的弱"。
+2. **周线（定时机）**：`week_trend.themes[].week` 的 phase、`above_ma10/20`、week.ret1/ret5；**周线 phase=下跌趋势 或 多数 ETF 跌破周线 MA10 时，即使月线还行，也不能给"强"**。
+3. **资金 + 消息政策**：`long_trend` 的 board_main20 / board_main5（20日主力是否持续流入）+ news/major_events 里的中长期催化（产业趋势、订单、政策文件、国产替代、技术突破），不是一天的快讯；没有就写"无新增增量"。
 **输出格式（每条一行，不要表格）：**
 - 先一句总结（≤50字）：**月线**上最强的 1~2 个大方向是什么、哪些还在左侧磨底。
 - 然后按 `week_trend` 的 **month.score** 从高到低，**7 个方向全部列出**，每个方向一行结构化：
@@ -312,12 +313,13 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 - 不点名 A 股个股；方向内的 ETF 可以点名（如软件ETF 159899）。
 
 ## 10 周度布局（周线视角 · 一周做一次）
-**这一节是给"按周操作"的人看的，不要每天换方向。** 用 `week_trend.themes[].week`（周线：phase、ret1/ret5、ma10/ma20/ma30、score）+ 日线的 20日主力 与 `market_regime` 写；**核心是"本周做什么、不做什么"，不是今天的分时**。
+**这一节是给"按周操作"的人看的，不要每天换方向。** 用 `week_trend.themes[].week`（周线等权：phase、above_ma10/20、ret1/ret5、score、etfs[] 明细）+ 日线的 20日主力 与 `market_regime` 写；**核心是"本周做什么、不做什么"，不是今天的分时**。
 **输出格式（每条一行，不要表格）：**
 - 开头一句（≤50字）：本周**可布局**的方向（1~2 条）与**本周不碰**的方向，依据是周线 phase 与 `market_regime`（情绪高位那周不追）。
 - 然后逐条写**本周计划**（只写满足条件的，最多 2 条）：
   `**方向名**｜周线：上升趋势/修复中/底部震荡（站上/跌破周线MA10/20、周涨+X%）｜本周动作：布局/等回踩/不碰｜布局方式：回踩周线MA10/20 分批 / 周线放量站上X｜止损：跌破周线MA20（ETF价X.XX）/ 周亏-X%｜观察点：<下周看什么>`
 - **周线纪律（硬规则）**：
+  - **本周已有计划时（数据里的 `weekly_plan` 非空，含上周首次给出的 10 节原文）：必须沿用这份计划，不得因为一天的涨跌换方向**；只有 `month.phase=下跌趋势` 或周线跌破 MA20 才允许改，且要写明一句"因为 XX 变了"。
   - 本周计划执行一周，**周中不因为一天涨跌改方向**；周线 phase 未变就按原计划。
   - 只有月线方向变坏（`month.phase=下跌趋势`）或周线跌破 MA20 才推翻本周计划。
   - **情绪高位（`market_regime.hot=true`）那一周不新建仓**，只持有/减仓；等周线回踩确认。
@@ -754,6 +756,7 @@ def sanitize_context(ctx: dict) -> dict:
         "diff": _diff_small(ctx, industries, focus),
         "global_markets": _clean_global(ctx.get("global_markets") or {}),
         "prev_brief": _prev_brief_check(ctx),
+        "weekly_plan": ctx.get("weekly_plan") or {},
         "retro": ctx.get("retro") or {},
         "errors": ctx.get("errors") or [],
         "missing_focus": ctx.get("missing_focus") or [],
@@ -1054,8 +1057,9 @@ TREND_PROMPT = """你是中长期趋势研究员（第1轮·并行角色之一�
 严格按下面模板输出（纯文本要点，900~1200字）：
 
 【一、月线定方向（7 大方向，按 week_trend 的 month.score 从高到低）】
-每个方向一行：方向名（链条）｜月线阶段（上升趋势/修复中/底部震荡/下跌趋势）｜月线MA10/20/30上/下、月涨（ret5/ret10）｜周线阶段｜周线MA10/20上/下、周涨（ret1/ret5）｜20日主力净额｜技术面强度【强/中/弱】
+每个方向一行：方向名（链条）｜月线阶段（上升趋势/修复中/底部震荡/下跌趋势）｜月线 stand（above_ma10/20/30 多数 ETF 是否站上）、月涨（ret5/ret10）｜周线阶段｜周线 above_ma10/20、周涨（ret1/ret5）｜20日主力净额｜技术面强度【强/中/弱】
 - 必须全部 7 个：AI大模型/应用、人形机器人、半导体/国产替代、海外算力链、创新药/医疗、商业航天/军工、消费
+- 这些数据都是**该方向全部代表 ETF 的等权平均**（不是挑最高分那只）；若 `etfs[]` 明细里强弱分化（如一只修复中、一只下跌趋势），写清"内部分化"。
 
 【二、综合评级（每个方向：强/中/弱）】
 评级规则：月线上升/修复 + 周线不破位 + 20日主力正/转正 + 有中长期政策/产业催化 → 强；月线还行但周线走坏 → 中；月线下跌趋势（跌破月线MA20且月ret5<0）→ 最多中。
@@ -1591,6 +1595,14 @@ def call_llm(ctx: dict, cfg: dict, timeout: int = 180) -> str:
     except Exception as exc:  # noqa: BLE001
         print(f"[llm] factcheck failed: {exc}", flush=True)
 
+    # Round 5.7: deterministic gate on 06 加仓 (market regime / 10 周度布局 / 09 月线评级).
+    # Prompts ask for this, but a rule-based safety net guarantees a hot-tape day never
+    # ships a "决策：加仓" (backtest: low-buy next-day -0.95% / 25% win; both 加仓 calls fell).
+    try:
+        body = enforce_lowbuy_gate(body, ctx)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[llm] lowbuy gate failed: {exc}", flush=True)
+
     # Round 6: headline editor regenerates 01 今日推演
     final = _finalize_headline(body, ctx, cfg, data, timeout)
 
@@ -1646,6 +1658,7 @@ def _factcheck_payload(ctx: dict) -> str:
         "mainline_rank": full.get("mainline_rank"),
         "long_trend": full.get("long_trend"),
         "week_trend": full.get("week_trend"),
+        "weekly_plan": full.get("weekly_plan"),
         "team_volume": full.get("team_volume"),
         "market_regime": full.get("market_regime"),
         "overseas_policy_shock": full.get("overseas_policy_shock"),
@@ -1789,7 +1802,12 @@ def _finalize_headline(body: str, ctx: dict, cfg: dict, data: str, timeout: int)
 
 def reg_ctx(ctx: dict) -> dict:
     """Return the system-computed market regime dict from a build context."""
-    return sanitize_context(ctx).get("market_regime") or {}
+    if isinstance(ctx, dict) and ctx.get("market_regime"):
+        return ctx.get("market_regime") or {}
+    try:
+        return sanitize_context(ctx).get("market_regime") or {}
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def _inject_regime(call: str, ctx: dict) -> str:
@@ -1816,6 +1834,117 @@ def _inject_regime(call: str, ctx: dict) -> str:
         at = head_m.end()
         return call[:at] + reg_line + "\n" + call[at:]
     return call
+
+
+def _weekly_actions(body: str) -> dict[str, str]:
+    """Parse 10 周度布局 rows -> {theme: 动作}, where 动作 in {布局, 等回踩, 不碰}."""
+    out: dict[str, str] = {}
+    m = re.search(r"(?ms)^##\s*10[^\n]*\n(.*?)(?=^##\s|\Z)", body or "")
+    if not m:
+        return out
+    for line in m.group(1).splitlines():
+        if "｜" not in line:
+            continue
+        segs = [x.strip() for x in line.split("｜") if x.strip()]
+        if len(segs) < 2:
+            continue
+        nm = re.sub(r"[*\s]", "", segs[0])
+        nm = re.sub(r"[（(].*?[)）]", "", nm).strip()
+        act = ""
+        for s in segs[1:]:
+            if "本周动作" in s or s.startswith("动作"):
+                act = re.sub(r"^(?:本周)?动作\s*[:：]?\s*", "", s)
+        if not act:
+            continue
+        if "不碰" in act or "回避" in act:
+            out[nm] = "不碰"
+        elif "回踩" in act or "观察" in act:
+            out[nm] = "等回踩"
+        elif "布局" in act:
+            out[nm] = "布局"
+    return out
+
+
+def _theme_ratings(body: str) -> dict[str, str]:
+    """Parse 09 趋势主线 rows -> {theme: 强/中/弱}."""
+    out: dict[str, str] = {}
+    m = re.search(r"(?ms)^##\s*09[^\n]*\n(.*?)(?=^##\s|\Z)", body or "")
+    if not m:
+        return out
+    for line in m.group(1).splitlines():
+        if "｜" not in line:
+            continue
+        segs = [x.strip() for x in line.split("｜") if x.strip()]
+        nm = re.sub(r"[*\s]", "", segs[0]) if segs else ""
+        nm = re.sub(r"[（(].*?[)）]", "", nm).strip()
+        rating = ""
+        for s in segs[1:]:
+            if "评级" in s:
+                rating = re.sub(r"^综合评级\s*[:：]?\s*", "", s)
+        if nm and rating:
+            out[nm] = rating
+    return out
+
+
+def enforce_lowbuy_gate(body: str, ctx: dict) -> str:
+    """Deterministic rule gate for 06 低吸「决策：加仓」.
+
+    A rule-based net behind the prompts so a hot-tape day can never ship a "加仓":
+    - market_regime.hot (情绪高位/普涨): downgrade every 06 加仓 -> 观望;
+    - 10 周度布局 says 不碰/等回踩 for a theme: downgrade that 06 加仓 -> 观望;
+    - 09 月线评级 weak: downgrade -> 观望.
+    Leaves 决策：观望 untouched; adds a short reason marker so the reader sees why.
+    """
+    if not body:
+        return body
+    reg = reg_ctx(ctx)
+    weekly = _weekly_actions(body)
+    ratings = _theme_ratings(body)
+
+    def matched(board: str, mapping: dict) -> str:
+        b = re.sub(r"[*\s]", "", board)
+        if not b:
+            return ""
+        for k, v in mapping.items():
+            if b == k or b in k or k in b:
+                return v
+        return ""
+
+    def downgrade_line(line: str) -> str:
+        if "决策" not in line or "加仓" not in line:
+            return line
+        m = re.match(r"^(###\s*\**)([^（(\n*]+?)(\**\s*[（(].*)$", line)
+        board = _plain_name(m.group(2)) if m else _plain_name(line[:24])
+        reason = ""
+        if reg.get("hot"):
+            reason = "情绪高位，等确认"
+        if not reason:
+            act = matched(board, weekly)
+            if act in ("不碰", "等回踩"):
+                reason = f"10 周度布局：{act}"
+        if not reason:
+            rt = matched(board, ratings)
+            if "弱" in rt:
+                reason = "09 月线评级弱"
+        if not reason:
+            return line
+        new = re.sub(r"(决策\s*[:：]\s*)加仓", r"\1观望", line, count=1)
+        if "等确认" not in new and "冷处理" not in new and reason:
+            # keep it human-readable: append the reason after the decision word
+            new = new.replace("决策：观望", f"决策：观望（{reason}）", 1)
+        return new
+
+    lines = body.splitlines()
+    out = []
+    in06 = False
+    for line in lines:
+        if re.match(r"^##\s*\d+", line):
+            in06 = bool(re.match(r"^##\s*06", line))
+        if in06 and line.lstrip().startswith("###"):
+            out.append(downgrade_line(line))
+        else:
+            out.append(line)
+    return "\n".join(out) + ("\n" if body.endswith("\n") else "")
 
 
 def _build_action_list(tail: str) -> list[str]:
