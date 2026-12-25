@@ -986,6 +986,94 @@ def _mainline_card(item: str) -> str:
     return f'<div style="margin:6px 0;padding:8px 11px;background:#f8fafc;border-radius:8px;border-left:3px solid {bar}"><div style="font-size:13.5px;line-height:1.65;color:{TEXT}">{_inline(item)}</div></div>'
 
 
+def _trend_section(lines: list[str]) -> str:
+    """Render 09 趋势主线: lead summary + one row per theme (phase / rating / evidence / confirm / invalidate).
+
+    Each theme row is expected as:
+    **方向名**（链条：…）｜阶段：…｜综合评级：强/中/弱｜证据：…｜确认：…｜推翻：…
+    """
+    if not lines:
+        return ""
+    clean = [l.strip() for l in lines if l.strip()]
+    if not clean:
+        return ""
+    lead: list[str] = []
+    rows: list[str] = []
+    for l in clean:
+        if re.match(r"^(?:结论|总结|总述|一句话)", l) or (not l.startswith("-") and "｜" not in l and "｜" not in l and len(l) < 80 and not l.startswith("**")):
+            lead.append(l)
+        else:
+            rows.append(l)
+    out = []
+    if lead:
+        lead_txt = " ".join(lead)
+        out.append(
+            '<div style="margin:6px 0 8px;padding:9px 12px;background:#eef2ff;border-left:4px solid #4f46e5;border-radius:6px">'
+            f'<div style="font-size:12px;font-weight:700;color:#3730a3;margin-bottom:2px">大方向一句话</div>'
+            f'<div style="font-size:13px;line-height:1.65;color:#312e81">{_sentiment_spans(_bold_boards(_dir_span(_inline(lead_txt))))}</div></div>'
+        )
+    for r in rows:
+        txt = r.lstrip("-* ").strip()
+        # split on ｜ into segments
+        segs = [s.strip() for s in txt.split("｜") if s.strip()]
+        name = segs[0].replace("**", "") if segs else txt
+        # take rating from segments
+        rating = ""
+        phase = ""
+        chain = ""
+        evidence = ""
+        confirm = ""
+        invalid = ""
+        for s in segs[1:]:
+            if "阶段" in s:
+                phase = re.sub(r"^阶段\s*[:：]?\s*", "", s)
+            elif "链条" in s:
+                chain = re.sub(r"^链条\s*[:：]?\s*", "", s)
+            elif "评级" in s:
+                rating = re.sub(r"^综合评级\s*[:：]?\s*", "", s)
+            elif "证据" in s:
+                evidence = re.sub(r"^证据\s*[:：]?\s*", "", s)
+            elif "确认" in s:
+                confirm = re.sub(r"^确认\s*[:：]?\s*", "", s)
+            elif "推翻" in s or "失效" in s:
+                invalid = re.sub(r"^(?:推翻|失效)\s*[:：]?\s*", "", s)
+        # rating chip
+        if "强" in rating:
+            chip = '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:800;color:#b91c1c;background:#fee2e2;margin-right:4px">评级·强</span>'
+            bar = "#dc2626"
+        elif "弱" in rating:
+            chip = '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:800;color:#047857;background:#d1fae5;margin-right:4px">评级·弱</span>'
+            bar = "#059669"
+        elif "中" in rating:
+            chip = '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:800;color:#92400e;background:#fef3c7;margin-right:4px">评级·中</span>'
+            bar = "#d97706"
+        else:
+            chip = ""
+            bar = "#94a3b8"
+        # chain chip
+        chain_html = ""
+        if chain:
+            cf, cb = ("#b45309", "#fef3c7") if "海外" in chain else (("#047857", "#d1fae5") if "国产" in chain else ("#334155", "#e2e8f0"))
+            chain_html = f'<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700;color:{cf};background:{cb};margin-right:4px">{html.escape(chain)}</span>'
+        phase_html = ""
+        if phase:
+            phase_html = f'<span style="font-size:11.5px;color:#475569;margin-right:6px">阶段：{html.escape(phase)}</span>'
+        ev_html = _sentiment_spans(_bold_boards(_dir_span(_inline(evidence)))) if evidence else ""
+        rows_html = ""
+        if ev_html:
+            rows_html += f'<div style="font-size:12.5px;line-height:1.6;color:{TEXT};margin-top:3px">证据：{ev_html}</div>'
+        if confirm:
+            rows_html += f'<div style="font-size:11.5px;line-height:1.55;color:#065f46;margin-top:2px">确认：{_sentiment_spans(_bold_boards(_dir_span(_inline(confirm))))}</div>'
+        if invalid:
+            rows_html += f'<div style="font-size:11.5px;line-height:1.55;color:#7f1d1d;margin-top:2px">推翻：{_sentiment_spans(_bold_boards(_dir_span(_inline(invalid))))}</div>'
+        out.append(
+            f'<div style="margin:6px 0;padding:9px 11px;background:#fafaff;border-radius:8px;border-left:3px solid {bar}">'
+            f'<div style="font-size:13.5px;font-weight:700;color:#0f172a;margin-bottom:2px">{_inline(name)} {chip}{chain_html}{phase_html}</div>'
+            + rows_html + '</div>'
+        )
+    return "".join(out)
+
+
 def _prompt_card(prompt: str, board: str) -> str:
     """Copyable stock-screening prompt card shown under a 决策：加仓 board.
 
@@ -1210,6 +1298,9 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
         elif "大宗" in title:
             badge = ('<span style="display:inline-block;margin-left:6px;padding:1px 8px;border-radius:999px;'
                      'background:#fffbeb;color:#b45309;font-size:11px;font-weight:700;vertical-align:middle">资源·轮动</span>')
+        elif "趋势" in title:
+            badge = ('<span style="display:inline-block;margin-left:6px;padding:1px 8px;border-radius:999px;'
+                     'background:#eef2ff;color:#4338ca;font-size:11px;font-weight:700;vertical-align:middle">长期·趋势</span>')
         title = re.sub(r"\s*[（(][^）)]*[）)]\s*$", "", title).strip()
         out = _section_head(num, title, badge=badge)
         clean = [_strip_bullet(l) for l in lines]
@@ -1219,6 +1310,11 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
             return out + _yesterday_and_global(clean)
         if title in ("三件大事", "重要大事", "重要大事（含政策）", "重要大事(含政策)"):
             return out + _numbered_with_policy(clean)
+        if "趋势主线" in title or title in ("趋势", "大方向"):
+            legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
+                      '7 大方向的长期趋势（3~6 个月视角）：60/120 日技术面 + 20 日资金 + 政策/消息面综合评级；与每日短线区分，避免追涨杀跌。</div>')
+            raw_lines = [_strip_bullet(l) if not (l.startswith("__SUB__") or l.startswith("__FORECAST__")) else l for l in lines]
+            return out + legend + _trend_section(raw_lines)
         if "主线" in title:
             raw_lines = [_strip_bullet(l) if not (l.startswith("__SUB__") or l.startswith("__FORECAST__")) else l for l in lines]
             return out + _mainline_debate(raw_lines)
@@ -1270,6 +1366,11 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
                       '石油/黄金/锂电资源等大宗与资源：只看位置与资金，不与科技主线抢位置；每行末尾给"能不能跟"。</div>')
             raw_lines = [_strip_bullet(l) if not (l.startswith("__SUB__") or l.startswith("__FORECAST__")) else l for l in lines]
             return out + legend + _commodity_section(raw_lines)
+        if "趋势主线" in title or title in ("趋势", "大方向"):
+            legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
+                      '7 大方向的长期趋势（3~6 个月视角）：60/120 日技术面 + 20 日资金 + 政策/消息面综合评级；与每日短线区分，避免追涨杀跌。</div>')
+            raw_lines = [_strip_bullet(l) if not (l.startswith("__SUB__") or l.startswith("__FORECAST__")) else l for l in lines]
+            return out + legend + _trend_section(raw_lines)
         if title == "隔夜外盘":
             return out + _data_rows(clean)
         if title == "政策与消息面":

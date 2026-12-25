@@ -643,6 +643,14 @@ def build(options: dict | None = None) -> dict:
         except Exception as exc:  # noqa: BLE001
             errors.append(f"team volume: {exc}")
 
+    # 09 趋势主线: 7 long-term themes scored on 60/120-day ETF structure + theme board flow.
+    long_trend: list[dict] = []
+    if not options.get("no_global"):
+        try:
+            long_trend = sources.fetch_long_trend(industries + concepts)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"long trend: {exc}")
+
     # Weekend-aware window: Friday evening -> Monday morning is ~60h; on Mondays (and
     # after holidays) widen the cut-off so weekend news is not dropped.
     now_c = now_cst()
@@ -971,6 +979,7 @@ def build(options: dict | None = None) -> dict:
         "stock_techs": stock_techs,
         "global_markets": global_markets,
         "team_volume": team_volume,
+        "long_trend": long_trend,
         "single_leader_warnings": [w for w in (
             single_leader_warning(industries + clean_concepts, r["name"])
             for r in (mainline_rank + commodities + consumers)

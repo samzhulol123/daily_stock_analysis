@@ -1102,6 +1102,155 @@ def fetch_team_volume(days: int = 12) -> dict:
     return out
 
 
+# Long-term theme watchlist: 7 industrial directions, each with representative tradable ETFs,
+# for the 09 趋势主线 section (trend phase / 60-120d strength / score / confirm-or-invalidate).
+LONG_TREND_THEMES = [
+    {
+        "theme": "AI大模型/应用", "chain": "海外链+国产链",
+        "etfs": [("sz159899", "软件ETF招商"), ("sz159819", "人工智能ETF易方达"),
+                 ("sh512980", "传媒ETF广发"), ("sz159869", "游戏ETF华夏")],
+        "keywords": ["软件", "AI应用", "AIGC", "DeepSeek", "Kimi", "智谱", "AI智能体", "国产软件",
+                     "数据要素", "云计算", "传媒", "影视", "游戏", "大模型", "人工智能"],
+    },
+    {
+        "theme": "人形机器人", "chain": "海外链",
+        "etfs": [("sh562500", "机器人ETF华夏"), ("sz159770", "机器人ETF易方达")],
+        "keywords": ["人形机器人", "机器人执行器", "减速器", "机器人", "自动化设备", "电机", "丝杠", "灵巧手"],
+    },
+    {
+        "theme": "半导体/国产替代", "chain": "国产链",
+        "etfs": [("sh512480", "半导体ETF国联安"), ("sh588710", "科创半导体设备ETF华泰柏瑞"),
+                 ("sh512760", "芯片ETF国联安")],
+        "keywords": ["半导体", "半导体设备", "半导体材料", "光刻机", "光刻胶", "先进封装", "芯片概念",
+                     "长鑫存储", "中芯国际", "国产替代"],
+    },
+    {
+        "theme": "海外算力链", "chain": "海外链",
+        "etfs": [("sh515880", "通信ETF国泰"), ("sh516510", "云计算ETF易方达")],
+        "keywords": ["共封装", "CPO", "光模块", "液冷", "数据中心", "东数西算", "算力", "通信设备",
+                     "服务器", "铜缆", "交换机", "算力芯片"],
+    },
+    {
+        "theme": "创新药/医疗", "chain": "国产链",
+        "etfs": [("sz159992", "创新药ETF银华"), ("sh512170", "医疗ETF华宝")],
+        "keywords": ["创新药", "医疗器械", "医疗服务", "CRO", "生物医药", "化学制药"],
+    },
+    {
+        "theme": "商业航天/军工", "chain": "国产链",
+        "etfs": [("sh512660", "军工ETF国泰"), ("sh512710", "军工龙头ETF")],
+        "keywords": ["商业航天", "卫星", "军工", "低空经济", "航天", "航空装备", "军工电子"],
+    },
+    {
+        "theme": "消费", "chain": "内需",
+        "etfs": [("sz159928", "消费ETF汇添富"), ("sh512690", "酒ETF鹏华"), ("sh515170", "食品饮料ETF华夏")],
+        "keywords": ["白酒", "休闲食品", "食品加工", "饮料", "旅游", "免税", "白色家电", "化妆品",
+                     "个护", "宠物", "预制菜", "零售"],
+    },
+]
+
+
+def _trend_metrics(code: str, days: int = 130) -> dict:
+    """Long-horizon metrics for one ETF: 20/60/120d returns, MAs, 120d drawdown, position."""
+    rows = _tencent_kline_bars(code, days=days)
+    if len(rows) < 25:
+        return {}
+    closes = [r["close"] for r in rows]
+    n = len(rows)
+    last = rows[-1]
+    close = closes[-1]
+
+    def ret(k: int):
+        return round((close / closes[-1 - k] - 1) * 100, 2) if n > k else None
+
+    ma60 = round(sum(closes[-60:]) / 60, 3) if n >= 60 else None
+    ma120 = round(sum(closes[-120:]) / 120, 3) if n >= 120 else None
+    hi120 = max(r["high"] for r in rows[-120:]) if n >= 120 else max(r["high"] for r in rows)
+    lo120 = min(r["low"] for r in rows[-120:]) if n >= 120 else min(r["low"] for r in rows)
+    ret120 = ret(120)
+    dd120 = round((close / hi120 - 1) * 100, 1) if hi120 else None
+    return {
+        "code": code, "date": last["date"], "close": round(close, 3),
+        "ret20": ret(20), "ret60": ret(60), "ret120": ret120,
+        "ma60": ma60, "ma120": ma120,
+        "above_ma60": bool(ma60 and close >= ma60),
+        "above_ma120": bool(ma120 and close >= ma120),
+        "dd120": dd120,
+        "pos120": round((close - lo120) / (hi120 - lo120) * 100, 1) if hi120 > lo120 else None,
+    }
+
+
+def trend_phase(metrics: dict) -> dict:
+    """Classify a theme's trend phase from 60/120-day price structure.
+
+    Phases: 上升趋势 / 修复中 / 底部震荡 / 下跌趋势；plus a 0-100 long-term score
+    (higher = healthier trend) so the brief can rank the 7 themes instead of only daily noise.
+    """
+    if not metrics:
+        return {"phase": "数据缺失", "score": None}
+    r60 = metrics.get("ret60")
+    r120 = metrics.get("ret120")
+    a60 = metrics.get("above_ma60")
+    a120 = metrics.get("above_ma120")
+    dd = metrics.get("dd120")
+    score = 50.0
+    if r60 is not None:
+        score += max(-25, min(25, r60 * 0.8))
+    if r120 is not None:
+        score += max(-25, min(25, r120 * 0.4))
+    if a60:
+        score += 10
+    if a120:
+        score += 10
+    if dd is not None:
+        score += max(-15, min(10, (dd + 15) * 0.4))  # shallow drawdown = healthier; -15% neutral
+    score = max(0, min(100, round(score, 1)))
+    if (r60 or 0) > 8 and a60 and (r120 or 0) > -5:
+        phase = "上升趋势"
+    elif (r60 or 0) > 0 and a60:
+        phase = "修复中"
+    elif (r60 or 0) < -15 and not a60:
+        phase = "下跌趋势"
+    else:
+        phase = "底部震荡"
+    return {"phase": phase, "score": score}
+
+
+def fetch_long_trend(boards: list[dict]) -> list[dict]:
+    """Build the 09 趋势主线 block: 7 themes with ETF long-term metrics + board sums.
+
+    boards: all industries+concepts rows for today (used to aggregate theme flow/breadth).
+    """
+    out = []
+    for t in LONG_TREND_THEMES:
+        kws = t["keywords"]
+        matched = [b for b in boards if any(k in (b.get("name") or "") for k in kws)]
+        uniq = {}
+        for b in matched:
+            uniq.setdefault(b.get("name"), b)
+        matched = sorted(uniq.values(), key=lambda r: -(r.get("main") or 0))[:6]
+        pct = round(sum(r.get("pct") or 0 for r in matched) / len(matched), 2) if matched else None
+        main = round(sum(r.get("main") or 0 for r in matched), 1) if matched else None
+        main5 = round(sum(r.get("main5") or 0 for r in matched), 1) if matched else None
+        main20 = round(sum(r.get("main20") or 0 for r in matched), 1) if matched else None
+        best = None
+        for code, label in t["etfs"]:
+            m = _trend_metrics(code)
+            if not m:
+                continue
+            ph = trend_phase(m)
+            item = {"code": code, "name": label, **m, **ph}
+            if best is None or (item.get("score") or 0) > (best.get("score") or 0):
+                best = item
+        out.append({
+            "theme": t["theme"], "chain": t["chain"],
+            "board_pct": pct, "board_main": main, "board_main5": main5, "board_main20": main20,
+            "boards": [r.get("name") for r in matched[:4]],
+            "etf": best,
+        })
+    out.sort(key=lambda x: -((x.get("etf") or {}).get("score") or 0))
+    return out
+
+
 def fetch_stock_technicals(codes: list[str], days: int = 40) -> dict[str, dict]:
     """Compact technical snapshot for individual A-share stocks (Tencent daily kline).
 
