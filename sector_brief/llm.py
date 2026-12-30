@@ -207,6 +207,11 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 政策条目 3~4 条，格式为一行（**不要写"政策解读："这样的独立标题**）：
 - **【板块/方向·利好或利空·强/中/弱·情绪还是中期】结论一句话** ｜依据：层级（顶层定调/部委细则/地方执行）·有无增量（新提法/资金工具/范围升级）·阶段（表态/落地/细则）·预期差·直接受益/间接受益/承压方·跟踪节点，没有的项省略
 - 关联弱就写"与A股关联弱，不构成交易催化"，不要硬编
+**领先消息雷达 `lead_radar`（必须优先用）**：数据按"可交易性"排好序（实质催化/补贴/国补/招标/订单/出口管制/法案 得分最高；`priced_in=false` 表示相关板块当天还没涨/没流入=未计价，最有价值）。
+  - 03 节至少引用 2 条 `lead_radar` 里的**未抢跑（priced_in=false）**条目，标「未计价」；已涨的标「已抢跑」。
+  - `kind=传闻待证实` 的条目也要写（如"机器人进国补传闻"），但必须写清「传闻，未证实，按情景交易」——不能当事实。用户反馈过"机器人进国补这种传闻你都不知道"。
+  - `kind=实质催化` 的（如"国补/以旧换新只惠及新能源车 → 电池/乘用车"）要落到对应板块并给出**持有周期**（政策类一般 1~4 周）。
+  - 领先消息的板块优先级要高于"昨日涨幅榜"的板块：先写消息催化了谁，再写谁已经涨了。
 - 无政策写"近期无重大新增政策"。政策条目必须带来源。
 ## 04 事件前瞻
 数据里的 `global_markets.calendar` 给的是今天与未来 1~2 天的美国/中国/欧元区/日本宏观与企业事件（时间、地区、事件、重要性、今值/预期/前值），是对"还没发生的事"的前瞻。要求：
@@ -226,9 +231,14 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 **主线资格（必须满足）**：只从 `mainline_rank` 里 `eligible=true`（大科技子分支、至少两条证据、主力非大额流出）的板块里选。**电力、小金属、银行、煤炭、航运、钢铁、公用事业等 AI 附属/纯轮动板块不是主线，不得进入 05**；它们只能进 08 或弱侧对照。若当天没有合格的大科技子分支，就写"今天没有合格主线"，宁缺毋滥。每张卡写明所属子分支（半导体/PCB/光模块CPO/通信设备/消费电子/软件AI/机器人/商业航天/军工电子/创新药等）。
 **减仓必须写成大白话动作**：节里凡是给"减仓"的，必须在「裁决」或「风险」里写清"已持有者：减多少、什么价减、跌破哪里清仓"，不能只写"防兑现/观望"；不要让用户自己从"暂停/等待确认"里猜要不要卖。
 入选标准（至少满足两条，且主力今日不能是大额净流出）：涨幅居前 / 主力净流入居前 / 5日与20日资金同向为正 / 上涨家数过半；位置低或政策预期不能单独作为主线理由。
-每块写一场「多空辩论」，标题必须带状态和决策胶囊（决策从 加仓/观望/减仓 三选一，由裁决与风险收益比推导），格式：
-### **板块名**（状态：共振｜分支：半导体设备｜链条：国产链｜决策：加仓）
+每块写一场「多空辩论」，标题必须带状态和决策胶囊（决策从 加仓/观望/减仓 三选一，由裁决与风险收益比推导），**并写清「持有周期」**，格式：
+### **板块名**（状态：共振｜分支：半导体设备｜链条：国产链｜决策：加仓｜持有周期：5~10个交易日）
 （「分支」写该板块所属的大科技子分支；「链条」写 海外链 / 国产链 / 海外链+国产链。）
+**持有周期写法（用户要求：必须搞清推荐的持股周期，不能只给方向）**：
+- 政策/补贴/法案/订单类催化 → `持有周期：1~4周（政策兑现或证伪）`
+- 资金反转/强趋势回调买点（见 `week_trend.themes[].signal`）→ `持有周期：5~10个交易日`
+- 当日脉冲/情绪高位 → `持有周期：1~3个交易日或不做（今日兑现就走）`
+- 5/6 每张卡都必须写；并在卡内用一句话写"到期的检查点"（如"满 5 日仍没涨/跌破20日线就走"）。
 - 数据：今日涨幅、5日/20日涨幅、主力今日/5日/20日、上涨家数占比、领涨是否集中（写"1只个股横跨N个细分"）、涨停数
 - 链条：海外链还是国产链（如"海外链——跟费半/英伟达，或国产链——政策/自主可控驱动"）
 - 技术：20日线/60日线上方还是下方、布林 %B 与带宽、20日回撤、量比、距支撑/压力空间
@@ -266,8 +276,9 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 1~2个板块，板块名加粗，写法要求**像说人话**、不要堆指标名与英文，一个板块最多点2个技术数字。
 - 每个板块可以点出1~2只**板块内代表个股/观察标的**：优先采用【个股观察 PK 结果】与 `lowbuy_stocks`，写明「观察参考，不构成买卖建议」；个股只在 05 主线卡的「个股观察」与 06 低吸的「观察标的」出现，其他栏目仍不点名。
 格式：
-### **板块名**（类型：回踩承接/超跌修复/突破回踩｜链条：海外链/国产链｜决策：加仓/观望｜ETF：代码 名称）
-标题括号里必须带「决策：加仓/观望」（**不得出现"减仓"**）；位置合适可分批的写「决策：加仓」，还没到位只观察的写「决策：观望」；若它已跌破20日线，不要放这里。
+### **板块名**（类型：回踩承接/超跌修复/突破回踩｜链条：海外链/国产链｜决策：加仓/观望｜ETF：代码 名称｜持有周期：5~10个交易日）
+标题括号里必须带「决策：加仓/观望」和「持有周期」（**不得出现"减仓"**）；位置合适可分批的写「决策：加仓」，还没到位只观察的写「决策：观望」；若它已跌破20日线，不要放这里。
+**持有周期按类型写**：政策驱动 1~4 周；回踩/回调买点 5~10 个交易日（`week_trend` 的 `signal=买点·强趋势回调` 的优先）；脉冲 1~3 日或不做。
 **反追涨硬规则**：若该板块今日涨幅>5% 或 5日涨幅>12%，**不得给"决策：加仓"**，只能"观望/等回踩"；若它不在 09 趋势主线的"强/中"里，要加一句"属于脉冲，不是趋势"。
 **反单票失真硬规则**：若板块的 20日主力 明显是单只股票贡献（数据 `flow_artifacts` 标出的，如个护用品：12只成分股里一只占 49亿、板块却下跌、仅2/12上涨），**不得作为低吸候选**，若必须提，只说"单票资金，不算板块承接"。`lowbuy_candidates` 已剔除这类。
 **与 10 周度布局一致**：10 里写"本周不碰/周线下跌趋势"的方向，06 不得给"决策：加仓"（最多写"观望/等周线确认"）；06 只做"周线没破 + 日线回踩"的，避免日推和周计划自相矛盾。
@@ -394,7 +405,7 @@ def build_system_prompt(ctx: dict) -> str:
         "midday": f"【本次为午盘简报】现在是 {ctx.get('brief_time')}，上午已收盘；盘面数据是今日上午的半日数据（board_date={board}）。所有栏目一律写\"今日上午\"的数据与主线（不要写\"昨日\"）；01 的「今日推演」写下午推演，01 的「操作清单」必须写成\"**下午操作**\"——下午开盘前/13:30 前该减仓、止损、还是持有，给出具体价位与比例，不能只写\"暂停/观察\"；06 只放还能买/等触发的方向（决策加仓/观望），已跌破20日线或触发失效的放 07 理想持仓失效清单；07 写下午的理想仓位结构与失效清单；标题日期 {date}。注意：amount_change 今日成交额只是半日量，按半日口径说（如\"上午成交额约X亿，按上午节奏推测全天\"），不要写\"较昨日缩量X%\"。",
         "postmarket": f"【本次为收盘简报】现在是 {ctx.get('brief_time')}，今日已收盘；盘面数据是今日完整数据（board_date={board}）。**收盘简报只做'今日复盘'，不做'明日动作预报'**：所有栏目写\"今日\"的主线、资金与复盘结论；01 的「今日推演」只写\"今日为什么这样走 + 明日关键观察点（不写操作指令）\"，**操作清单只保留'今日已执行的动作/收盘后需记住的失效位'，不要写'明天开盘买什么卖什么'**（明日操作由次日 08:45 盘前简报给）；06/07 给\"今日收盘后的观察清单与失效价\"即可；标题日期 {date}。",
         "evening": f"【本次为晚间简报】现在是 {ctx.get('brief_time')}，今日已收盘；盘面数据是今日完整数据（board_date={board}）。**晚间简报只做'复盘 + 盘前预案要素'，不做'明早操作预报'**：所有栏目写\"今日\"的主线与数据；01 的「今日推演」只写\"今日复盘 + 明日可能的三个情景与关键观察点（只写'看什么'不写'买什么卖什么'）\"，**不要写'明日开盘后要做的动作'——那是次日 08:45 盘前简报的职责**；06/07 写\"收盘后的观察清单与失效价\"即可，不写\"明早开盘买/卖\"；标题日期 {date}。此时美股尚未开盘或刚开盘：美股指数可能是上一交易日收盘值、期货是实时盘前，必须按数据时间如实写，不要写成\"隔夜收盘\"或编造美股盘中涨跌；亚太写\"今日收盘\"。",
-        "intraday": f"【本次为盘中简报】盘面为盘中数据（board_date={board}），写当前状态和下一步观察；操作清单写\"接下来半小时到收盘要做的动作\"；06 只放还能买/等触发的方向，失效的放 07；标题日期 {date}。",
+        "intraday": f"【本次为盘中快报（每小时）】现在是 {ctx.get('brief_time')}（盘中 {ctx.get('slot_cn') or ''}），盘面为盘中实时数据（board_date={board}）。只用**盘中快报**模板（5 块：一句话 / 盘面变化 / 领先消息 / 是否改计划 / 观察标的），≤700字，不要写 02~10；重点是「这一小时发生了什么变化、有没有 lead_radar 里的领先消息、要不要改盘前计划」。",
     }.get(session, "")
     return base + "\n\n" + reminder if reminder else base
 
@@ -746,6 +757,9 @@ def sanitize_context(ctx: dict) -> dict:
         "prev_trend": ctx.get("prev_trend") or {},
         "market_regime": ctx.get("market_regime") or {},
         "overseas_policy_shock": ctx.get("overseas_policy_shock") or {},
+        "lead_radar": ctx.get("lead_radar") or [],
+        "slot": ctx.get("slot") or "",
+        "slot_cn": ctx.get("slot_cn") or "",
         "focus_main5_top": [slim(r) for r in by_main5[:10]],
         "concepts_top": [slim(r) for r in con_sorted[:15]],
         "concepts_bottom": [slim(r) for r in con_sorted[-8:][::-1]],
@@ -1165,6 +1179,7 @@ FACTCHECK_PROMPT = """你是事实核对与一致性审查员。你会看到刚�
 7. 操作清单动作是否说清"哪种减"（反抽减仓/破位止损/开盘处理/持有），只写"减仓"两字算不合格
 8. 09 趋势主线：是否固定 4 行格式；7 个方向是否都带 month.score/week.score 数字且与 week_trend 一致；是否有 `变化：` 一行（与前一期对比；无 prev_trend 写首期无对比）；评级是否与 month.score 数字一致（月线≥55 才可强，下跌趋势→弱），不能因当天涨一天给强；「本月只做」是否只选 1 条
 9. 10 周度布局：是否用了 week_trend.themes[].week 的周线 phase/ret1/ret5/ma10/ma20 与 market_regime；每条是否写清「本周动作：布局/等回踩/不碰」与止损；是否给了「不碰清单」（≥2个）；hot=true 那周是否明确说不新建仓、不追；不能出现"每天换方向"的许诺
+10. 持有周期与领先消息：05/06 每张卡是否带了「持有周期：…」（政策 1~4 周 / 回调 5~10 交易日 / 脉冲 1~3 日）；03 是否引用了 lead_radar 里至少 2 条未计价（priced_in=false）消息，且把「传闻待证实」标成传闻（不能当事实写）
 
 输出格式（只输出这两段，没有就省略）：
 【必须修正】位置｜错误｜应改为
@@ -1421,19 +1436,59 @@ def _stock_pick_pk(ctx: dict, cfg: dict, data: str, r1_block: str, timeout: int)
     return (f"【四派提名】\n{nom_block}\n\n【PK质询】\n{pk}\n\n【选股裁判最终名单】\n{pick}").strip()
 
 
-def call_llm(ctx: dict, cfg: dict, timeout: int = 180) -> str:
-    """Multi-round parallel pipeline (11+ stage assembly line):
+def _intraday_flash(ctx: dict, cfg: dict, timeout: int) -> str:
+    """Fast path for hourly intraday flashes (盘中 10:15/11:15/13:15/14:15).
 
-    Round 1 (parallel, 6): 消息面 / 技术面 / 美股链条 / 资金面 / 事件前瞻 / 复盘研究员.
-    Round 2 (parallel, 2): 多头立论 / 空头立论.
-    Round 3 (parallel, 2): 多头反驳 / 空头反驳.
-    Round 3.5 (parallel, independent): 选股 PK (4提名->2质询->选股裁判) 与 红队证伪官同时跑.
-    Round 4 (parallel, 2): 主裁判 + 首席风控官.
-    Round 4.5: 终审裁判合并主裁/风控分歧.
-    Round 5: 主笔写 7 栏简报.
-    Round 5.5: 事实核对 -> 主笔最小修订 (如有问题).
-    Round 6: 主编重新生成 01 今日推演并置顶.
+    One parallel batch: 消息面／资金面／技术面 notes -> 主笔 writes a SHORT flash
+    (no debate, no stock PK, no fact-check) so it finishes in a few minutes and never
+    collides with the next hourly slot. Focus: what changed in the last hour, any
+    lead signal (policy/rumor radar), and whether yesterday's plan still holds.
     """
+    import concurrent.futures as _cf
+    data = json.dumps(sanitize_context(ctx), ensure_ascii=False, separators=(",", ":"))
+    roles = [("消息面", NEWS_PROMPT), ("资金面", FLOW_PROMPT), ("技术面", TECH_PROMPT)]
+    try:
+        with _cf.ThreadPoolExecutor(max_workers=3) as ex:
+            futs = {ex.submit(_chat, cfg, [
+                {"role": "system", "content": _with_rules(prompt)},
+                {"role": "user", "content": "以下是A股板块数据与新闻（JSON）：\n" + data},
+            ], 5000, timeout, model=_role_model(cfg, "research"), role=f"盘中-{label}"): label
+                for label, prompt in roles}
+            notes = {futs[f]: (f.result() if not f.exception() else "") for f in _cf.as_completed(futs)}
+    except Exception:  # noqa: BLE001
+        notes = {}
+    memo = "\n\n".join(f"【{k}】\n{v}".strip() for k, v in notes.items() if v)
+    slot_cn = ctx.get("slot_cn") or ctx.get("brief_time") or ""
+    user = (
+        f"现在是 {ctx.get('brief_time')}（盘中 {slot_cn}），今日盘中数据。\n"
+        "请按【盘中快报】模板写一份 SHORT 简报（≤700字，不要长辩论）：\n"
+        "1. 一句话（≤30字）：这半小时/一小时盘面最重要的变化是什么（谁拉、谁砸、量能）。\n"
+        "2. 盘面变化（3~5条）：涨幅/资金异动最大的 3~4 个板块（带数字、对比上一份盘前/午盘）。\n"
+        "3. 领先消息（2~3条）：从 lead_radar 里挑最重要的政策/补贴/法案/订单/传闻（标「实质催化」或「传闻待证实」；未抢跑的写'还没涨，盯'）。\n"
+        "4. 是否改计划（1~2条）：对照 05/06 盘前计划，有没有触发失效/触发买点；触发就写动作+价位，没触发就写'按原计划'。\n"
+        "5. 个股/ETF 观察（1~2只，观察参考）。\n"
+        "只写上面 5 块，标题用 `# A股盘中快报 · {ctx.get('date')} {slot_cn}`，不要写 02~10 栏目。\n\n"
+        "【盘中研究员笔记】\n" + memo
+    )
+    try:
+        return _chat(cfg, [
+            {"role": "system", "content": build_system_prompt(ctx) + "\n\n【本次是盘中每小时快报：只写上面 5 块，极简、结论先行、≤700字】"},
+            {"role": "user", "content": user},
+        ], max_tokens=4000, timeout=timeout, model=_role_model(cfg, "writer"), role="盘中主笔")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[llm] intraday flash failed: {exc}", flush=True)
+        return ""
+
+
+def call_llm(ctx: dict, cfg: dict, timeout: int = 180) -> str:
+    """Multi-round parallel pipeline (11+ stage assembly line).
+
+    Intraday sessions (盘中每小时) take the short `_intraday_flash` path instead:
+    one parallel research batch + one writer call, ≤700 chars, finishes in minutes.
+    """
+    if (ctx.get("session") or "") == "intraday":
+        return _intraday_flash(ctx, cfg, timeout)
+
     import concurrent.futures as _cf
 
     # Round 1: 7 parallel analysts (all share full data). The 7th (趋势主线) reads long_trend
@@ -1675,6 +1730,7 @@ def _factcheck_payload(ctx: dict) -> str:
         "team_volume": full.get("team_volume"),
         "market_regime": full.get("market_regime"),
         "overseas_policy_shock": full.get("overseas_policy_shock"),
+        "lead_radar": full.get("lead_radar"),
     }
     return json.dumps(keep, ensure_ascii=False, separators=(",", ":"))
 

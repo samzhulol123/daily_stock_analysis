@@ -35,11 +35,17 @@ SENT_STATE = DATA / "sent_slots.json"
 
 # Intended slot -> (target hour, minute) in Beijing time. Late triggers are re-mapped
 # by wall clock rather than skipped, so any delay still delivers a sensible brief.
+# Intraday: one flash per hour through the ~4 trading hours (10:15 / 11:15 / 13:15 / 14:15).
 SLOTS = {
     "premarket": (8, 45),
+    "intraday1": (10, 15),
+    "intraday2": (11, 15),
     "midday": (12, 45),
+    "intraday3": (13, 15),
+    "intraday4": (14, 15),
     "evening": (22, 0),
 }
+INTRADAY_SLOTS = ("intraday1", "intraday2", "intraday3", "intraday4")
 EARLY_MIN = 45                    # anchors may be up to 45 minutes early; wait for target
 
 
@@ -112,9 +118,10 @@ def _sleep_until(target: datetime) -> None:
 
 def main() -> int:
     if len(sys.argv) < 2 or sys.argv[1] not in SLOTS:
-        print("usage: python slot_runner.py premarket|midday|evening")
+        print("usage: python slot_runner.py premarket|intraday1..4|midday|evening")
         return 2
     intended = sys.argv[1]
+    is_intraday = intended in INTRADAY_SLOTS
     hh, mm = SLOTS[intended]
     now = _now()
     day = now.strftime("%Y-%m-%d")
@@ -148,28 +155,38 @@ def main() -> int:
         print(f"[slot] triggered {-offset_min:.0f} min before {intended} target, skip", flush=True)
         return 0
 
+    # Intraday flash is time-sensitive: if the trigger arrives too late (>30 min), skip it
+    # instead of sending a stale "盘前/午盘" body under an intraday title.
+    if is_intraday and offset_min > 30:
+        print(f"[slot] {intended} arrived {offset_min:.0f} min late -> skip (intraday is time-sensitive)", flush=True)
+        return 0
+
     # Resolve the session to send: inside the slot's window use intended; if late,
     # re-map by current Beijing time so a delayed trigger still sends a usable brief.
-    session = intended
-    if offset_min > 40:
+    session = "intraday" if is_intraday else intended
+    if not is_intraday and offset_min > 40:
         mapped = _session_by_clock(now)
         if mapped != intended:
             print(f"[slot] {intended} trigger arrived {offset_min:.0f} min late -> re-map to {mapped}", flush=True)
         session = mapped
 
-    if session in (sent.get(day) or []):
-        print(f"[slot] {session} already sent today, skip", flush=True)
+    sent_key = intended if is_intraday else session
+    if sent_key in (sent.get(day) or []):
+        print(f"[slot] {sent_key} already sent today, skip", flush=True)
         return 0
 
     if offset_min < 0:
         print(f"[slot] early by {-offset_min:.0f} min, waiting until {hh:02d}:{mm:02d} CST", flush=True)
         _sleep_until(target)
 
-    print(f"[slot] {_stamp()} run {session}", flush=True)
-    result = subprocess.run([sys.executable, "main.py", "--mode", "llm", "--session", session])
-    print(f"[slot] {_stamp()} {session} exit={result.returncode}", flush=True)
+    print(f"[slot] {_stamp()} run {session} ({intended})", flush=True)
+    cmd = [sys.executable, "main.py", "--mode", "llm", "--session", session]
+    if is_intraday:
+        cmd += ["--slot", intended]
+    result = subprocess.run(cmd)
+    print(f"[slot] {_stamp()} {session}({intended}) exit={result.returncode}", flush=True)
     if result.returncode == 0:
-        _mark_sent(day, session)
+        _mark_sent(day, sent_key)
     return result.returncode
 
 

@@ -351,6 +351,74 @@ def mainline_board_rows(industries: list[dict], concepts: list[dict], limit: int
     return out[:limit]
 
 
+def holding_period_for(board: str | None, ctx_board_rows: dict | None = None) -> dict:
+    """决定一条推荐该写什么持仓周期（用户要求：搞清推荐的持股周期）。
+
+    - 政策/补贴/订单类（主题催化）: 持有 1~4 周，直到兑现或证伪；期间每周重检。
+    - 资金反转/趋势回调类（技术买点）: 持有 5~10 个交易日，破 20 日线止损。
+    - 盘中脉冲类（当日大涨但无中期驱动）: 只做当日/T+3，不隔周。
+    """
+    return {"policy": "1~4周（政策兑现或证伪）", "pullback": "5~10个交易日", "pulse": "1~3个交易日"}
+
+
+def lead_signal_radar(news: list[dict], industries: list[dict], concepts: list[dict]) -> list[dict]:
+    """领先消息雷达：找出"还没被价格/资金充分定价"的消息，优先给用户。
+
+    用户痛点：前一天推荐了国补新能源车 → 今天电池涨；但"机器人可能进国补"这种
+    前沿消息当天没抓到/没当高优先级。这里把消息按"可交易性"重排：
+    - 政策/补贴/法案/订单/出口管制/国补/以旧换新 等"实质催化"得分最高；
+    - 明确点名板块且板块当日未大涨（未抢跑）的再加分；
+    - "传闻/小作文/或将/有望纳入"标为可信度低，但不能丢——单独列，提示"传闻待证实"。
+    返回：[{text, time, source, score, kind, boards, priced_in, rumored}]
+    """
+    rows = (industries or []) + (concepts or [])
+    names = [r.get("name") for r in rows if r.get("name")]
+    kws_strong = ("国补", "补贴", "以旧换新", "设备更新", "出口管制", "实体清单", "法案", "细则", "招标",
+                  "中标", "订单", "涨价", "提价", "降准", "降息", "立项", "规划", "政策", "试点")
+    kws_rumor = ("传闻", "小作文", "据传", "知情人士", "消息人士", "或将", "有望", "预计将", "传闻称")
+    out = []
+    seen = set()
+    for it in news or []:
+        text = str(it.get("text") or "").strip()
+        if not text:
+            continue
+        key = text[:32]
+        if key in seen:
+            continue
+        seen.add(key)
+        strong = any(k in text for k in kws_strong)
+        rumor = any(k in text for k in kws_rumor)
+        hit_boards = [r for r in rows if r.get("name") and (r["name"] in text or
+                     (len(r["name"]) >= 2 and r["name"].rstrip("概念股产业ⅡⅢ指数") in text))]
+        hit_boards = sorted({b["name"]: b for b in hit_boards}.values(), key=lambda r: -(r.get("pct") or 0))[:3]
+        score = 0
+        if strong:
+            score += 3
+        if rumor:
+            score += 1
+        if hit_boards:
+            score += 2
+        if it.get("important"):
+            score += 2
+        score += int(it.get("hot") or 0)
+        priced = False
+        if hit_boards:
+            top = hit_boards[0]
+            # Board already ran today / 5-day +20% → 抢跑，不算领先
+            if (top.get("pct") or 0) >= 3 or (top.get("pct5") or 0) >= 8 or (top.get("main") or 0) >= 10:
+                priced = True
+        out.append({
+            "text": text[:180], "time": it.get("time"), "source": it.get("source"),
+            # 传闻优先：含"知情人士/传闻/或将"且有政策词的，仍按传闻待证实处理并标 rumored
+            "score": score, "kind": ("传闻待证实" if rumor else
+                                     ("实质催化" if strong else "其他消息")),
+            "boards": [b["name"] for b in hit_boards],
+            "priced_in": priced, "rumored": bool(rumor),
+        })
+    out.sort(key=lambda x: (-x["score"], x["time"] or ""))
+    return out[:10]
+
+
 def overseas_policy_shock(news: list[dict], industries: list[dict], concepts: list[dict]) -> dict:
     """Detect US/overseas policy shocks (chip bills, export controls, sanctions, tariffs) and
     map them to A-share chains.
@@ -1216,13 +1284,12 @@ def build(options: dict | None = None) -> dict:
     # Override via options["session"] so a cron slot can force the intended slot (cron can run late).
     forced = (options.get("session") or "").strip().lower() or None
     minute = brief_time.hour * 60 + brief_time.minute
-    # Three fixed briefs: premarket / midday / evening. A late midday/premarket
-    # trigger landing after the 14:45 close window is upgraded to evening — one
-    # "today's review + tomorrow's watch points" mail instead of an extra forecast.
+    # Sessions: premarket / intraday (hourly flash) / midday / evening.
+    # A late midday/premarket after 14:45 is upgraded to evening (review only).
     if forced in ("midday", "premarket") and minute >= 14 * 60 + 45:
         print(f"[build] forced {forced} at {brief_time.strftime('%H:%M')} -> evening (after close)", flush=True)
         forced = "evening"
-    if forced in ("premarket", "midday", "postmarket", "evening"):
+    if forced in ("premarket", "midday", "postmarket", "evening", "intraday"):
         session = forced
     elif minute < 9 * 60 + 30:
         session = "premarket"
@@ -1230,14 +1297,23 @@ def build(options: dict | None = None) -> dict:
         session = "midday"
     elif minute >= 15 * 60:
         session = "evening"
+    elif minute >= 14 * 60 + 45:
+        # Between 14:45 and 15:00: no more hourly flash (the day is basically done);
+        # treat an auto run as the evening review instead of a stale 14:50 flash.
+        session = "evening"
     else:
         session = "intraday"
+    slot = str(options.get("slot") or "").strip().lower()
     title_date = brief_time.strftime("%Y-%m-%d")
     title_suffix = {"premarket": "盘前", "midday": "午盘", "postmarket": "收盘",
                     "evening": "晚间", "intraday": "盘中"}.get(session, "盘前")
-    # Midday turnover is only half a session; comparing it with a full prior day
-    # would look like a huge volume drop, so flag it for the prompt.
-    if amount_change and session == "midday":
+    # Hourly intraday flash label: 盘中 10:15 / 11:15 / 13:15 / 14:15
+    slot_cn = ""
+    if session == "intraday":
+        slot_cn = brief_time.strftime("%H:%M")
+        title_suffix = f"盘中{slot_cn}"
+    # Half-day turnover: midday and any intraday flash must not be compared to a full day.
+    if amount_change and session in ("midday", "intraday"):
         amount_change["half_day"] = True
     # 晚上提前生成（>18:00）视为明早盘前，日期用次日
     if session == "premarket" and brief_time.hour >= 18:
@@ -1257,6 +1333,8 @@ def build(options: dict | None = None) -> dict:
         "date": title_date,
         "session": session,
         "session_cn": title_suffix,
+        "slot": slot,
+        "slot_cn": slot_cn,
         "brief_time": brief_time.strftime("%Y-%m-%d %H:%M"),
         "board_date": board_date,
         "generated": today["generated"],
@@ -1289,6 +1367,7 @@ def build(options: dict | None = None) -> dict:
         "prev_trend": load_prev_trend(snapshot_date),
         "market_regime": market_regime(market, indices),
         "overseas_policy_shock": overseas_policy_shock(tagged, industries, clean_concepts),
+        "lead_radar": lead_signal_radar(tagged, industries, clean_concepts),
         "single_leader_warnings": [w for w in (
             single_leader_warning(industries + clean_concepts, r["name"])
             for r in (mainline_rank + commodities + consumers)
@@ -1317,29 +1396,33 @@ def build(options: dict | None = None) -> dict:
     # Board names are bolded on purpose; only cap runaway bold usage (safety net).
     # Safety net only: prompt asks for bold board names + 3 key judgments (~10-15 spans).
     body = sanitize_stock_names(body.strip(), context)
-    body = llm.reorder_sections(body)
+    if session != "intraday":
+        # Intraday flash is a short 5-block note, not the 10-section brief: do NOT
+        # reorder/normalize sections or overwrite last_brief / predictions with it.
+        body = llm.reorder_sections(body)
     # Protect **利好**/**利空** markers (they drive red/green coloring) before capping bold spans.
     body = re.sub(r"\*\*(利好|利空)\*\*", r"__SENT_\1__", body)
     body = llm.limit_bold(body, max_bold=40)
     body = body.replace("__SENT_利好__", "**利好**").replace("__SENT_利空__", "**利空**")
     report = body + "\n"
-    save_prev_brief(title_date, body, session, board_date=snapshot_date)
-    # First brief of the ISO week saves the 10 周度布局 so later days inherit the plan.
-    try:
-        save_weekly_plan(snapshot_date, body)
-    except Exception as exc:  # noqa: BLE001
-        errors.append(f"weekly plan: {exc}")
+    if session != "intraday":
+        save_prev_brief(title_date, body, session, board_date=snapshot_date)
+        # First brief of the ISO week saves the 10 周度布局 so later days inherit the plan.
+        try:
+            save_weekly_plan(snapshot_date, body)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"weekly plan: {exc}")
+        # Archive structured calls so the next closed session can score them against reality.
+        if llm_used:
+            try:
+                retro.save_prediction(DATA, title_date, session, snapshot_date, body, context)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"retro save: {exc}")
     # Only a full-day snapshot should become the "previous" trend baseline for 09.
     try:
         save_trend_state(snapshot_date, week_trend, full_day=(session not in ("midday", "intraday")))
     except Exception as exc:  # noqa: BLE001
         errors.append(f"trend state: {exc}")
-    # Archive structured calls so the next closed session can score them against reality.
-    if llm_used:
-        try:
-            retro.save_prediction(DATA, title_date, session, snapshot_date, body, context)
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"retro save: {exc}")
     # Persist the distilled lesson so future runs inherit the self-improvement memo.
     lesson = (context.get("retro_lesson") or {}).get("lesson") if isinstance(context.get("retro_lesson"), dict) else ""
     if lesson:
@@ -1358,6 +1441,8 @@ def build(options: dict | None = None) -> dict:
 
     REPORTS.mkdir(parents=True, exist_ok=True)
     suffix = title_suffix if title_suffix != "盘前" else ""
+    if session == "intraday" and slot_cn:
+        suffix = f"盘中{slot_cn.replace(':', '')}"
     out_name = f"sector_brief_{title_date}{('_' + suffix) if suffix else ''}.md"
     out_path = REPORTS / out_name
     out_path.write_text(report, encoding="utf-8")

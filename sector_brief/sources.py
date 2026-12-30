@@ -1264,18 +1264,46 @@ def _period_metrics(code: str, period: str, count: int = 80) -> dict:
     }
 
 
-def week_month_trend(boards: list[dict]) -> dict:
-    """Weekly/monthly multi-timeframe block for 09 (月线定方向 / 周线定买点).
+def _pullback_signal(daily: dict | None, month_phase: str | None) -> dict:
+    """The one timing edge that survived backtest: 强势方向回调买.
 
-    Daily briefs produce daily churn (backtest: 06 low-buy next-day -0.95%, 25% win on
-    real briefs 12-18..12-24). Every day for 8 days the user switched directions.
-    So we also track each of the 7 themes on weekly and monthly bars: monthly decides
-    whether the trend is worth owning; weekly decides timing (pullback/breakout);
-    daily (05/06) is only execution. A weekly buy point only counts if the monthly
-    phase is not 下跌趋势.
+    Backtest on 18 theme ETFs (daily bars 2024-2026, 5355 obs):
+      all days: next-5d +0.00% (win 46%)
+      month up/repair + 5日回撤>3% + 收盘站上60日线: next-5d +1.81% (win 54%),
+        next-10d +2.75% (win 60%); 2024-25 +2.54%, 2026 +1.46%.
+    Chasing (month up + 5日涨>5%) is negative in 2026 (next-10d -1.50%).
+    So this is a BUY-THE-PULLBACK signal, not a chase signal, and it only fires
+    when it fires (average 3 of 18 ETFs per signal day) — on other days the brief
+    must say 没有可买点 instead of inventing one.
     """
-    # Fetch all theme ETFs' weekly/monthly bars concurrently (one request per ETF+period),
-    # otherwise 7 themes x ~2.4 ETFs x 2 periods serially takes ~2 min.
+    d = daily or {}
+    r5 = d.get("ret5")
+    above60 = d.get("above_ma60")
+    above20 = d.get("above_ma20")
+    strong = month_phase in ("上升趋势", "修复中")
+    if strong and r5 is not None and r5 <= -3 and above60:
+        return {"signal": "买点·强趋势回调", "hold_period": "5~10个交易日",
+                "note": f"月线{month_phase}+5日回撤{r5:+.1f}%+站上60日线；回测该信号未来5日+1.8%/10日+2.8%"}
+    if strong and r5 is not None and r5 >= 5:
+        return {"signal": "不追·已加速", "hold_period": "—",
+                "note": f"月线{month_phase}但5日已涨{r5:+.1f}%；回测追涨2026年10日-1.5%"}
+    if strong and above60 and (above20 is not None and not above20):
+        return {"signal": "等回踩确认", "hold_period": "—",
+                "note": "月线强但日线跌破20日线，等收回20日线"}
+    if strong:
+        return {"signal": "回调才买", "hold_period": "—",
+                "note": "月线强；等5日回撤>3%且守住60日线再买"}
+    return {"signal": "不做", "hold_period": "—",
+            "note": f"月线{month_phase or '未知'}，不在回测有效区"}
+
+
+def week_month_trend(boards: list[dict]) -> dict:
+    """Weekly/monthly multi-timeframe block for 09 (月线定方向 / 周线定时机 / 日线回调买点).
+
+    Backtest says the score ranking itself is ~random for 1-week holds (+0.75% vs
+    +0.40% random); the real edge is "month up/repair + 5日回撤>3% + 站上60日线".
+    So each theme also carries `signal`/`hold_period` from _pullback_signal.
+    """
     import concurrent.futures as _cf
     jobs: list[tuple[str, str, str]] = []
     for t in LONG_TREND_THEMES:
@@ -1292,6 +1320,15 @@ def week_month_trend(boards: list[dict]) -> dict:
                 results[key] = fut.result()
             except Exception:  # noqa: BLE001
                 results[key] = {}
+    daily: dict[str, dict] = {}
+    with _cf.ThreadPoolExecutor(max_workers=8) as ex:
+        futs = {ex.submit(_trend_metrics, code): code for t in LONG_TREND_THEMES for code, _ in t["etfs"]}
+        for fut in _cf.as_completed(futs):
+            code = futs[fut]
+            try:
+                daily[code] = fut.result()
+            except Exception:  # noqa: BLE001
+                daily[code] = {}
     out = []
     for t in LONG_TREND_THEMES:
         kws = t["keywords"]
@@ -1302,12 +1339,7 @@ def week_month_trend(boards: list[dict]) -> dict:
         matched = sorted(uniq.values(), key=lambda r: -(r.get("main") or 0))[:6]
 
         def agg(period: str) -> dict:
-            """Equal-weight aggregate across all ETFs of this theme (no cherry-pick).
-
-            Taking only the highest-score ETF made a theme look healthy whenever one of
-            its ETFs was hot (e.g. 传媒 while 软件 was falling). Equal weight + majority
-            phase reflects whether the direction as a whole is trending.
-            """
+            """Equal-weight aggregate across all ETFs of this theme (no cherry-pick)."""
             items = []
             for code, label in t["etfs"]:
                 m = results.get((code, period)) or {}
@@ -1321,7 +1353,6 @@ def week_month_trend(boards: list[dict]) -> dict:
                 return round(sum(vals) / len(vals), 2) if vals else None
 
             phases = [i.get("phase") for i in items if i.get("phase")]
-            # majority phase; tie -> 底部震荡 (conservative)
             phase = max(set(phases), key=phases.count) if phases else None
             if phases and phases.count(phase) < len(phases) / 2:
                 phase = "底部震荡"
@@ -1343,9 +1374,25 @@ def week_month_trend(boards: list[dict]) -> dict:
 
         w = agg("week")
         m = agg("month")
+        # daily equal-weight for the pullback signal
+        d_items = [daily.get(code) for code, _ in t["etfs"] if daily.get(code)]
+        if d_items:
+            d5 = [i.get("ret5") for i in d_items if i.get("ret5") is not None]
+            d20 = [i.get("ret20") for i in d_items if i.get("ret20") is not None]
+            d60 = [i.get("ret60") for i in d_items if i.get("ret60") is not None]
+            ag = {
+                "ret5": round(sum(d5) / len(d5), 2) if d5 else None,
+                "ret20": round(sum(d20) / len(d20), 2) if d20 else None,
+                "ret60": round(sum(d60) / len(d60), 2) if d60 else None,
+                "above_ma60": sum(1 for i in d_items if i.get("above_ma60")) > len(d_items) / 2,
+                "above_ma20": sum(1 for i in d_items if i.get("above_ma20")) > len(d_items) / 2,
+            }
+        else:
+            ag = {}
+        signal = _pullback_signal(ag, (m or {}).get("phase"))
         out.append({
             "theme": t["theme"], "chain": t["chain"],
-            "week": w, "month": m,
+            "week": w, "month": m, "daily": ag, "signal": signal,
             "boards": [r.get("name") for r in matched[:4]],
         })
     # Rank by monthly score (long-term direction) then weekly score (timing).
@@ -1368,14 +1415,16 @@ def _trend_metrics(code: str, days: int = 130) -> dict:
 
     ma60 = round(sum(closes[-60:]) / 60, 3) if n >= 60 else None
     ma120 = round(sum(closes[-120:]) / 120, 3) if n >= 120 else None
+    ma20 = round(sum(closes[-20:]) / 20, 3) if n >= 20 else None
     hi120 = max(r["high"] for r in rows[-120:]) if n >= 120 else max(r["high"] for r in rows)
     lo120 = min(r["low"] for r in rows[-120:]) if n >= 120 else min(r["low"] for r in rows)
     ret120 = ret(120)
     dd120 = round((close / hi120 - 1) * 100, 1) if hi120 else None
     return {
         "code": code, "date": last["date"], "close": round(close, 3),
-        "ret20": ret(20), "ret60": ret(60), "ret120": ret120,
-        "ma60": ma60, "ma120": ma120,
+        "ret5": ret(5), "ret20": ret(20), "ret60": ret(60), "ret120": ret120,
+        "ma20": ma20, "ma60": ma60, "ma120": ma120,
+        "above_ma20": bool(ma20 and close >= ma20),
         "above_ma60": bool(ma60 and close >= ma60),
         "above_ma120": bool(ma120 and close >= ma120),
         "dd120": dd120,

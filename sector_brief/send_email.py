@@ -262,6 +262,10 @@ class Brief:
         title = "A股盘前简报" if session_cn in ("盘前", "") else f"A股{session_cn}简报"
         b = cls(date, board_date, title=title, session_cn=session_cn)
         current: list[str] | None = None
+        # Intraday flash has no "## NN" sections: split by bold sub-headers into a single
+        # pseudo-section "盘中快报" instead of dropping the body.
+        has_h2 = any(line.strip().startswith("## ") for line in markdown.splitlines())
+        flash_lines: list[str] = []
         for raw in markdown.splitlines():
             s = raw.strip()
             if not s:
@@ -288,6 +292,10 @@ class Brief:
                 continue
             if current is not None:
                 current.append(s)
+            elif not has_h2:
+                flash_lines.append(s)
+        if not b.sections and flash_lines:
+            b.sections.append(("盘中快报", flash_lines))
         return b
 
 
@@ -295,7 +303,9 @@ class Brief:
 
 def _hero(b: Brief, reading_min: int) -> str:
     date_cn = b.date
-    tags = f'<span style="display:inline-block;margin:0 6px 4px 0;padding:2px 9px;border-radius:999px;background:#1e293b;border:1px solid #334155;color:#cbd5e1;font-size:11.5px">盘面：{html.escape(b.board_date or "—")} 收盘</span>' \
+    is_flash = "盘中" in (b.session_cn or "")
+    board_tag = f"{html.escape(b.board_date or '—')} 实时" if is_flash else f"{html.escape(b.board_date or '—')} 收盘"
+    tags = f'<span style="display:inline-block;margin:0 6px 4px 0;padding:2px 9px;border-radius:999px;background:#1e293b;border:1px solid #334155;color:#cbd5e1;font-size:11.5px">盘面：{board_tag}</span>' \
            f'<span style="display:inline-block;margin:0 6px 4px 0;padding:2px 9px;border-radius:999px;background:#1e293b;border:1px solid #334155;color:#cbd5e1;font-size:11.5px">消息：近 24 小时（含隔夜）</span>' \
            f'<span style="display:inline-block;margin:0 6px 4px 0;padding:2px 9px;border-radius:999px;background:#1e293b;border:1px solid #334155;color:#cbd5e1;font-size:11.5px">约 {reading_min} 分钟读完</span>' \
            f'<span style="display:inline-block;padding:2px 9px;border-radius:999px;background:#1e293b;border:1px solid #334155;color:#cbd5e1;font-size:11.5px">红涨绿跌 · 仅供研究</span>'
@@ -1148,6 +1158,54 @@ def _trend_section(lines: list[str]) -> str:
     return "".join(out)
 
 
+def _flash_section(lines: list[str]) -> str:
+    """Render an intraday hourly flash: groups by **小标题** into compact blocks.
+
+    Expected shape: 一句话 / 盘面变化 / 领先消息 / 是否改计划 / 观察标的 (may be bold headers
+    with bullets under them, or plain paragraphs).
+    """
+    clean = [l.strip() for l in lines if l.strip()]
+    if not clean:
+        return ""
+    blocks: list[tuple[str, list[str]]] = []
+    cur_head, cur_items = "", []
+    for l in clean:
+        m = re.match(r"^\*{0,2}([^*：:]{2,16})\*{0,2}\s*[:：]\s*(.*)$", l)
+        if m and not l.startswith("- "):
+            if cur_head or cur_items:
+                blocks.append((cur_head, cur_items))
+            head, rest = m.group(1).strip(), m.group(2).strip()
+            cur_head, cur_items = ("", [])
+            if rest:
+                cur_items.append(rest)
+            # use a synthetic header only when the label is a known block name
+            if any(k in head for k in ("一句话", "盘面", "领先", "改计划", "观察", "结论", "变化")):
+                cur_head = head
+            elif rest:
+                cur_items = [head + "：" + rest]
+        else:
+            cur_items.append(_strip_bullet(l))
+    if cur_head or cur_items:
+        blocks.append((cur_head, cur_items))
+
+    colors = {"一句话": "#dc2626", "盘面": "#0e7490", "领先": "#d97706", "改计划": "#7c3aed", "观察": "#059669"}
+    out = []
+    for head, items in blocks:
+        bar = "#94a3b8"
+        for k, c in colors.items():
+            if k in head:
+                bar = c
+                break
+        body = "".join(
+            f'<div style="margin:3px 0;padding:6px 10px;background:#f8fafc;border-radius:6px">'
+            f'<div style="font-size:12.5px;line-height:1.62;color:{TEXT}">{_sentiment_spans(_bold_boards(_dir_span(_inline(x))))}</div></div>'
+            for x in items
+        )
+        head_html = f'<div style="font-size:12px;font-weight:800;color:{bar};margin:2px 0 3px">{html.escape(head)}</div>' if head else ""
+        out.append(f'<div style="margin:6px 0;padding:7px 11px;border-left:3px solid {bar}">{head_html}{body}</div>')
+    return "".join(out)
+
+
 def _weekly_section(lines: list[str]) -> str:
     """Render 10 周度布局: lead + weekly plan cards (本周动作 / 布局方式 / 止损 / 观察点) + 不碰清单.
 
@@ -1544,6 +1602,8 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
             return out + _bullets(clean, color=UP)
         if title in ("本期结论",):
             return out + _callout(" ".join(clean).replace("**", ""), label="本期结论", color="#0f766e")
+        if title == "盘中快报":
+            return out + _flash_section(clean)
         return out + _numbered(clean)
 
     # Render in a single card for compactness, except conclusion sections.
@@ -1592,6 +1652,11 @@ def subject_for(markdown: str, date: str, board_date: str = "", session_cn: str 
         txt = re.sub(r"[*#>-]", " ", m.group(1))
         txt = re.sub(r"\s+", " ", txt).strip()
         call = txt[:30]
+    if not call:
+        # Intraday flash: take the 一句话 line (or first non-heading line)
+        fm = re.search(r"(?m)^\*{0,2}一句话\*{0,2}\s*[:：]?\s*(.+)$", markdown)
+        if fm:
+            call = re.sub(r"\s+", " ", fm.group(1).replace("**", "")).strip()
     if not call:
         call = "板块结构 + 隔夜外盘 + 今日验证"
     # Subject should carry one concrete phrase, not the whole callout: take the clause after the
