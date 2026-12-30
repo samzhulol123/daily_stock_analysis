@@ -33,6 +33,8 @@ MAX_NEW_BUYS_PER_DAY = 1
 
 HOLD_LIMITS = {"policy": 20, "pullback": 10, "pulse": 3}
 
+import decision as _decision
+
 
 def _today_cst() -> str:
     return datetime.now(sources.CST).strftime("%Y-%m-%d")
@@ -90,8 +92,8 @@ def load_trades() -> list[dict]:
 
 
 def save_trades(trades: list[dict]) -> None:
+    # Single atomic write: the old code wrote the file twice per execution.
     _save(TRADES_FILE, trades[-500:])
-    _write_trades(state_trades=sorted(trades, key=lambda x: x.get("date") or ""))
 
 
 def load_history() -> list[dict]:
@@ -226,7 +228,8 @@ def _ensure_stop_orders(state: dict) -> None:
             existing.add(code)
 
 
-def _find_lowbuy_candidate(lowbuy_etfs: dict, state: dict, regime: dict) -> dict | None:
+def _find_lowbuy_candidate(lowbuy_etfs: dict, state: dict, regime: dict,
+                           defensive_flow: dict | None = None) -> dict | None:
     held = {str(h.get("code") or "").lower() for h in state.get("holdings", [])}
     pending_buy = [o for o in state.get("pending", []) if o.get("side") == "buy"]
     if pending_buy:
@@ -235,19 +238,27 @@ def _find_lowbuy_candidate(lowbuy_etfs: dict, state: dict, regime: dict) -> dict
         return None
     if regime and regime.get("hot"):
         return None
+    # Defensive flow gate: when money rotates to defense, high-beta growth cannot be
+    # added, and defensive/dividend ETFs are NEVER bought (tracked only as risk anchors).
+    growth_gate = bool((defensive_flow or {}).get("growth_gate"))
     candidates = []
     for board, info in (lowbuy_etfs or {}).items():
         code = str(info.get("code") or "").lower()
         if not code or code in held or _is_588(code):
             continue
+        # Never put defensive/dividend/bank/coal/power ETFs into the paper portfolio.
+        if _decision.is_defensive_board(board) or _decision.is_defensive_board(str(info.get("name") or "")):
+            continue
+        if growth_gate and _decision.is_growth_board(board):
+            continue
         ma20 = _f(info.get("ma20"))
         low20 = _f(info.get("low20"))
         close = _f(info.get("close"))
+        ma5 = _f(info.get("ma5"))
+        high20 = _f(info.get("high20"))
         pct = _f(info.get("pct"))
         ret5 = _f(info.get("ret5"))
         if ma20 <= 0 or close <= 0:
-            continue
-        if close < ma20:
             continue
         if pct > 5 or ret5 > 12:
             continue
@@ -256,23 +267,48 @@ def _find_lowbuy_candidate(lowbuy_etfs: dict, state: dict, regime: dict) -> dict
         board_row = info.get("_board") or {}
         if board_row and (board_row.get("single_leader_risk") or board_row.get("tier") == "妖股题材"):
             continue
+        # Triple entry: pullback at MA20, right-side breakout above MA5/20d high, or
+        # bottom reversal reclaiming MA5 while still below MA20.
+        entry = _decision.resolve_entry(
+            close=close, ma5=ma5 or None, ma20=ma20, high20=high20 or None,
+            low20=low20 or None, bias="偏多", decision="加仓", lowbuy=True,
+        )
+        if entry["entry_type"] in ("数据缺失", "观望等确认"):
+            continue
+        if close < ma20 and entry["entry_type"] != "底部反转":
+            continue
         candidates.append({
             "board": board, "code": code, "name": info.get("name") or code,
-            "close": close, "ma20": ma20, "low20": low20, "high20": _f(info.get("high20")),
+            "close": close, "ma20": ma20, "ma5": ma5, "low20": low20, "high20": high20,
             "pct": pct, "ret5": ret5, "vol_ratio": _f(info.get("vol_ratio")),
             "main20": _f(board_row.get("main20")), "pct5": _f(board_row.get("pct5")),
-            "lb_type": info.get("lb_type") or "回踩承接",
+            "lb_type": entry["entry_type"],
+            "entry_type": entry["entry_type"], "trigger": entry["trigger"],
+            "stop": entry["stop"], "order_type": entry["order_type"],
         })
     if not candidates:
         return None
-    # Prefer a pullback candidate close to its 20-day line; otherwise the one with
-    # the strongest 20-day main inflow.
+    # Fillability first: prefer the entry whose trigger is closest to current price
+    # (a far-below-MA20 pullback limit order never fills in a trend, which used to
+    # leave the portfolio perpetually in cash), then strongest 20-day main inflow.
+    def _fill_gap(c: dict) -> float:
+        trig = _f(c.get("trigger"))
+        close = _f(c.get("close"))
+        return abs(trig / close - 1) if close and trig else 9.9
+
     candidates.sort(key=lambda c: (
-        -1 if "回踩" in str(c.get("lb_type")) else 0,
-        round(c["close"] / c["ma20"], 4),
+        0 if "回踩" in str(c.get("lb_type")) else 1,
+        round(_fill_gap(c), 4),
         -c["main20"],
     ))
-    return candidates[0]
+    # If the best pullback trigger sits more than 4% below price, prefer the nearest
+    # breakout/reversal stop order instead of waiting at a level unlikely to be hit.
+    best = candidates[0]
+    if _fill_gap(best) > 0.04:
+        nearest = min(candidates, key=lambda c: (_fill_gap(c), -c["main20"]))
+        if _fill_gap(nearest) < _fill_gap(best):
+            return nearest
+    return best
 
 
 def generate_orders(state: dict, ctx_data: dict, session: str, title_date: str) -> list[dict]:
@@ -296,34 +332,41 @@ def generate_orders(state: dict, ctx_data: dict, session: str, title_date: str) 
         return created
     lowbuy_etfs = ctx_data.get("lowbuy_etfs") or {}
     regime = ctx_data.get("market_regime") or {}
-    cand = _find_lowbuy_candidate(lowbuy_etfs, state, regime)
+    def_flow = ctx_data.get("defensive_flow") or {}
+    cand = _find_lowbuy_candidate(lowbuy_etfs, state, regime, def_flow)
     if not cand:
         return created
-    # Trigger: pullback to the 20-day line; if price is far above it, still wait at
-    # the 20-day line rather than chase. If close is within 1% below, trigger at ma20.
-    trigger = round(cand["ma20"], 3)
-    if cand["close"] < trigger:
-        return created
-    stop = round(trigger * 0.97, 3)
+    trigger = round(_f(cand.get("trigger"), cand["ma20"]), 3)
+    stop = round(_f(cand.get("stop"), trigger * 0.97), 3)
+    order_type = str(cand.get("order_type") or "limit")
     nav = _f(state.get("nav"), INITIAL_CAPITAL)
     cash = _f(state.get("cash"), INITIAL_CAPITAL)
     budget = min(nav * MAX_POSITION_PCT, max(0.0, cash - nav * MIN_CASH_PCT))
     if budget < 5000:
         return created
+    entry_type = str(cand.get("entry_type") or "回踩承接")
+    flow_note = f"板块主力20日{cand['main20']:+.1f}亿" if cand.get("main20") else "板块资金待确认"
+    if entry_type == "底部反转":
+        reason = f"底部反转（ETF站上5日线后放量突破{trigger}确认），{flow_note}"
+    elif order_type == "stop":
+        reason = f"右侧突破（ETF价站上{trigger}放量确认）分批低吸，{flow_note}"
+    else:
+        reason = f"回踩20日线（ETF价{trigger}）分批低吸，{flow_note}"
     order = {
         "id": f"buy-{title_date}-{cand['code']}",
         "side": "buy",
         "code": cand["code"], "name": cand["name"], "board": cand["board"],
-        "trigger": trigger, "stop": stop,
+        "trigger": trigger, "stop": stop, "order_type": order_type,
         "budget": round(budget, 2),
         "plan_type": "pullback",
         "hold_days_limit": HOLD_LIMITS["pullback"],
-        "reason": f"回踩20日线（ETF价{trigger}）分批低吸，板块主力20日{cand['main20']:+.1f}亿",
+        "reason": reason,
         "expires_at": title_date,
-        "source": "低吸候选",
+        "source": f"低吸候选·{entry_type}",
         "meta": {
             "close": cand["close"], "ma20": cand["ma20"], "low20": cand["low20"],
             "pct": cand["pct"], "ret5": cand["ret5"], "vol_ratio": cand["vol_ratio"],
+            "entry_type": entry_type, "order_type": order_type,
         },
     }
     state.setdefault("pending", []).append(order)
@@ -332,10 +375,22 @@ def generate_orders(state: dict, ctx_data: dict, session: str, title_date: str) 
 
 
 def _buy_fill_price(order: dict, bar: dict) -> float | None:
-    """Conservative fill: touched trigger, gap-down fills at open, gap-up no fill."""
+    """Conservative fill: touched trigger, gap-down fills at open, gap-up no fill.
+
+    Limit orders (回踩) need low <= trigger; stop orders (右侧突破) need high >= trigger
+    and fill conservatively at max(open, trigger).
+    """
     trigger = _f(order.get("trigger"))
     op, hi, lo = _f(bar.get("open")), _f(bar.get("high")), _f(bar.get("low"))
-    if not trigger or not lo:
+    if not trigger:
+        return None
+    order_type = str(order.get("order_type") or "limit")
+    if order_type == "stop":
+        if not hi or hi < trigger:
+            return None
+        # Breakout stop order: if it gap-opens above trigger, pay the open (worse fill).
+        return op if (op and op > trigger) else trigger
+    if not lo:
         return None
     if lo > trigger:
         return None

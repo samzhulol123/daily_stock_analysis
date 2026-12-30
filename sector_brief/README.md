@@ -63,6 +63,24 @@
 | `send_email.py` | HTML 邮件渲染 + 主题行 + SMTP |
 | `config.py` | 读环境变量或本机 `config.json` |
 
+## 真实持仓与观察池（动态体检，2026-12-31 新增）
+
+- 用户真实持仓每天会变，所以**不绑定静态持仓**：每次运行重新读取 `data/sector_brief/user_watchlist.json`，按当日 ETF 均线（5/20日线、20日高低点、量比、5日涨幅）+ 板块主力资金 + 情绪/防御门禁动态给出「持仓体检 / 观察池 / 动态告警」，由系统确定性生成，不靠模型。
+- 未配置该文件时，自动使用默认观察池（光模块 515880 / 半导体 512480 / 人形机器人 562500 / 电池 159755），同样每天动态判断。
+- 动态阈值（非固定价位告警）：持仓跌破20日线且资金走弱→减仓/止损；跌破止损位→止损；成长持仓遇防御预警→降仓/收紧止损；5日涨≥10%但主力流出→高位兑现；单日跌≥3%/主力流出≥10亿→告警；观察池只在回踩20日线、放量突破20日高点、跌破20日线、防御压制、主力流出时提示。
+- 命令：
+  ```bat
+  python sector_brief\watchlist.py list
+  python sector_brief\watchlist.py add-holding --code 562500 --name 机器人ETF --board 人形机器人 --cost 1.05 --stop 0.95
+  python sector_brief\watchlist.py add-watch --code sh515880 --name 光模块 --board 光模块
+  python sector_brief\watchlist.py remove sh562500
+  ```
+- 报告里会新增「持仓与观察体检」一节（排在 06 与 07 之间），并渲染到 HTML 邮件。
+
+## 数据完整度门禁
+
+- `market_regime` 在涨跌家数缺失时不再按 `0%上涨` 误判为普跌/冰点，而是标为 `数据缺失`，`hot/washed_out` 均为 false；`data_quality` 会记录缺失项（涨跌家数/涨停/跌停/行业/概念/指数/新闻）与完整度，报告顶部插入「数据质量」提示。
+
 ## 本地跑
 
 ```bat

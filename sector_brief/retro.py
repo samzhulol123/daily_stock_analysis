@@ -11,12 +11,17 @@ import json
 import re
 from pathlib import Path
 
+import decision as _decision
 import sources
 
 PREDICTIONS_FILE = "predictions.json"
 RETRO_LOG_FILE = "retro_log.json"
 RETRO_NOTES_FILE = "retro_notes.json"
 MAX_RECORDS = 120
+HS300_CODE = "sh000300"
+HORIZONS = (1, 3, 5, 10)
+
+_BARS_CACHE: dict[str, list[dict]] = {}
 
 
 def _load(data_dir: Path, name: str, default):
@@ -101,7 +106,10 @@ def _parse_lowbuy(section: str) -> list[dict]:
         em = re.search(r"(?:sh|sz|bj)\d{6}", meta, flags=re.I)
         if em:
             etf = em.group(0).lower()
-        rows.append({"board": name, "etf": etf, "lb_type": meta.split("｜")[0].replace("类型：", "").replace("类型:", "").strip()})
+        dm = re.search(r"决策\s*[:：]\s*(加仓|观望|减仓)", meta)
+        decision = dm.group(1) if dm else ""
+        rows.append({"board": name, "etf": etf, "decision": decision,
+                     "lb_type": meta.split("｜")[0].replace("类型：", "").replace("类型:", "").strip()})
     return rows
 
 
@@ -176,12 +184,71 @@ def _parse_scenarios(body: str) -> list[str]:
     return out[:5]
 
 
+def _structured_mainline(ctx: dict) -> list[dict]:
+    """Fallback structured calls from ctx when 05 markdown has no cards (e.g. template mode)."""
+    flow = ctx.get("defensive_flow") or {}
+    regime = ctx.get("market_regime") or {}
+    rows = []
+    for r in (ctx.get("mainline_rank") or []):
+        if not r.get("eligible") or not r.get("name"):
+            continue
+        res = _decision.resolve_decision(
+            bias="",
+            pct=r.get("pct"), main=r.get("main"), main5=r.get("main5"),
+            main20=r.get("main20"),
+            up_ratio=((r.get("up") or 0) / r.get("total") * 100) if r.get("total") else None,
+            hot_regime=bool(regime.get("hot")), washed_out=bool(regime.get("washed_out")),
+            defensive_gate=bool(flow.get("growth_gate")) and _decision.is_growth_board(r.get("name") or ""),
+            single_leader=bool(r.get("single_leader_risk")),
+            lowbuy=False,
+        )
+        rows.append({"board": r["name"], "decision": res["decision"], "state": "",
+                     "branch": str(r.get("kind") or "")})
+        if len(rows) >= 2:
+            break
+    return rows
+
+
+def _structured_lowbuy(ctx: dict) -> list[dict]:
+    """Fallback structured calls from lowbuy_etfs when 06 markdown has no cards."""
+    flow = ctx.get("defensive_flow") or {}
+    regime = ctx.get("market_regime") or {}
+    rows = []
+    for board, info in (ctx.get("lowbuy_etfs") or {}).items():
+        if not board or not isinstance(info, dict):
+            continue
+        if _decision.is_defensive_board(board) or _decision.is_defensive_board(str(info.get("name") or "")):
+            continue
+        if flow.get("growth_gate") and _decision.is_growth_board(board):
+            continue
+        res = _decision.resolve_decision(
+            pct=info.get("pct"), close=info.get("close"), ma5=info.get("ma5"),
+            ma20=info.get("ma20"), high20=info.get("high20"), low20=info.get("low20"),
+            hot_regime=bool(regime.get("hot")), washed_out=bool(regime.get("washed_out")),
+            lowbuy=True,
+        )
+        rows.append({"board": board, "etf": str(info.get("code") or "").lower(),
+                     "lb_type": str(res.get("entry_type") or "回踩承接"),
+                     "decision": res.get("decision")})
+        if len(rows) >= 2:
+            break
+    return rows
+
+
 def save_prediction(data_dir: Path, title_date: str, session: str, board_date: str,
                     body: str, ctx: dict) -> None:
-    """Parse and store one brief's calls. Deduplicated by (board_date, session)."""
+    """Parse and store one brief's calls. Deduplicated by (board_date, session).
+
+    Markdown parsing is primary; if the body is a template fallback (no 05/06 cards),
+    record structured calls directly from ctx so the retro loop never goes empty.
+    """
     sections = _split_sections(body)
     mainline = _parse_mainline(sections.get("05", ""))
     lowbuy = _parse_lowbuy(sections.get("06", ""))
+    if not mainline:
+        mainline = _structured_mainline(ctx)
+    if not lowbuy:
+        lowbuy = _structured_lowbuy(ctx)
     etfs = ctx.get("lowbuy_etfs") or {}
     techs = ctx.get("stock_techs") or {}
     for row in lowbuy:
@@ -197,6 +264,8 @@ def save_prediction(data_dir: Path, title_date: str, session: str, board_date: s
         s["base_close"] = info.get("close")
         s["ma20"] = info.get("ma20")
         s["high20"] = info.get("high20")
+    flow = ctx.get("defensive_flow") or {}
+    regime = ctx.get("market_regime") or {}
     record = {
         "id": f"{board_date}#{session}",
         "date": title_date,
@@ -208,6 +277,9 @@ def save_prediction(data_dir: Path, title_date: str, session: str, board_date: s
         "lowbuy": lowbuy,
         "stocks": stocks,
         "scenarios": _parse_scenarios(body),
+        "defensive_level": flow.get("level"),
+        "growth_gate": bool(flow.get("growth_gate")),
+        "regime_phase": regime.get("phase"),
         # keep the raw 07 section text so evaluation can parse the invalid/reduce list
         "ideal_invalid_raw": sections.get("07", "")[:4000],
     }
@@ -218,37 +290,66 @@ def save_prediction(data_dir: Path, title_date: str, session: str, board_date: s
     _save(data_dir, PREDICTIONS_FILE, preds[-MAX_RECORDS:])
 
 
+def _bars_for(code: str) -> list[dict]:
+    """Daily bars with a per-run cache so multi-horizon scoring does not refetch."""
+    pref = _norm_code(code)
+    if not pref:
+        return []
+    if pref in _BARS_CACHE:
+        return _BARS_CACHE[pref]
+    try:
+        bars = sources._etf_kline(pref, days=80)
+    except Exception:  # noqa: BLE001
+        bars = []
+    _BARS_CACHE[pref] = bars or []
+    return _BARS_CACHE[pref]
+
+
 def _kline_pct(code: str, eval_date: str, horizon: int = 1) -> dict | None:
-    """Return the eval_date bar pct/close/low/high for an ETF or stock via Tencent kline.
+    """Return the eval_date bar pct/close/low/high plus 1/3/5/10d cumulative pcts.
 
     `horizon` > 1 measures the cumulative move from the bar before the base date to
     `horizon` bars later, so swing low-buy calls are judged on their holding period,
     not just the next day.
     """
-    pref = _norm_code(code)
-    if not pref:
-        return None
-    try:
-        bars = sources._etf_kline(pref, days=80)
-    except Exception:  # noqa: BLE001
-        return None
+    bars = _bars_for(code)
     if len(bars) < 2:
         return None
     for i in range(len(bars) - 1, 0, -1):
-        if str(bars[i].get("date")) == eval_date:
-            prev = bars[i - 1]["close"]
-            cur = bars[i]
-            out = {
-                "pct": round((cur["close"] / prev - 1) * 100, 2) if prev else None,
-                "close": round(cur["close"], 3),
-                "low": round(cur.get("low", cur["close"]), 3),
-                "high": round(cur.get("high", cur["close"]), 3),
-            }
-            if horizon > 1 and i + horizon - 1 < len(bars):
-                later = bars[i + horizon - 1]
-                out[f"pct_{horizon}d"] = round((later["close"] / prev - 1) * 100, 2) if prev else None
-            return out
+        if str(bars[i].get("date")) != eval_date:
+            continue
+        prev = bars[i - 1]["close"]
+        cur = bars[i]
+        out = {
+            "pct": round((cur["close"] / prev - 1) * 100, 2) if prev else None,
+            "close": round(cur["close"], 3),
+            "low": round(cur.get("low", cur["close"]), 3),
+            "high": round(cur.get("high", cur["close"]), 3),
+        }
+        for h in HORIZONS:
+            if i + h - 1 < len(bars):
+                later = bars[i + h - 1]
+                out[f"pct_{h}d"] = round((later["close"] / prev - 1) * 100, 2) if prev else None
+        return out
     return None
+
+
+def _benchmark_returns(eval_date: str) -> dict:
+    """Cumulative HS300 move over 1/3/5/10 days after the evaluation date."""
+    bars = _bars_for(HS300_CODE)
+    out: dict = {}
+    if len(bars) < 2:
+        return out
+    for i in range(len(bars) - 1, 0, -1):
+        if str(bars[i].get("date")) != eval_date:
+            continue
+        prev = bars[i - 1]["close"]
+        for h in HORIZONS:
+            if i + h - 1 < len(bars):
+                later = bars[i + h - 1]
+                out[f"pct_{h}d"] = round((later["close"] / prev - 1) * 100, 2) if prev else None
+        return out
+    return out
 
 
 def _benchmark(snapshot: dict) -> dict:
@@ -294,27 +395,36 @@ def evaluate_pending(data_dir: Path, snapshot_date: str, today: dict, history: l
                 "pct": round(float(row.get("pct")), 2) if row and row.get("pct") is not None else None,
                 "main": round(float(row.get("main")), 2) if row and row.get("main") is not None else None,
             })
+        bench_h = _benchmark_returns(eval_date)
         lb_out = []
         for lb in pred.get("lowbuy") or []:
             row = board_map.get(lb.get("board"))
             etf_px = _kline_pct(lb.get("etf"), eval_date) if lb.get("etf") else None
-            etf_5 = _kline_pct(lb.get("etf"), eval_date, 5) if lb.get("etf") else None
-            etf_10 = _kline_pct(lb.get("etf"), eval_date, 10) if lb.get("etf") else None
-            lb_out.append({
+            row_out = {
                 "board": lb.get("board"), "etf": lb.get("etf"),
+                "decision": lb.get("decision"),
                 "board_pct": round(float(row.get("pct")), 2) if row and row.get("pct") is not None else None,
                 "etf_pct": etf_px.get("pct") if etf_px else None,
-                "etf_pct_5d": etf_5.get("pct_5d") if etf_5 else None,
-                "etf_pct_10d": etf_10.get("pct_10d") if etf_10 else None,
+                "etf_pct_3d": etf_px.get("pct_3d") if etf_px else None,
+                "etf_pct_5d": etf_px.get("pct_5d") if etf_px else None,
+                "etf_pct_10d": etf_px.get("pct_10d") if etf_px else None,
                 "etf_close": etf_px.get("close") if etf_px else None,
                 "below_ma20": (etf_px["close"] < lb.get("ma20")) if etf_px and lb.get("ma20") else None,
-            })
+            }
+            # Excess vs HS300 tracks whether the pick beat simply holding the index.
+            for h in HORIZONS:
+                ret = row_out.get("etf_pct" if h == 1 else f"etf_pct_{h}d")
+                bm = bench_h.get(f"pct_{h}d")
+                if ret is not None and bm is not None:
+                    row_out["excess_1d" if h == 1 else f"excess_{h}d"] = round(float(ret) - float(bm), 2)
+            lb_out.append(row_out)
         st_out = []
         for s in pred.get("stocks") or []:
             px = _kline_pct(s.get("code"), eval_date)
             st_out.append({
                 "code": s.get("code"), "name": s.get("name"),
                 "pct": px.get("pct") if px else None,
+                "pct_5d": px.get("pct_5d") if px else None,
                 "close": px.get("close") if px else None,
             })
         rec = {
@@ -329,7 +439,12 @@ def evaluate_pending(data_dir: Path, snapshot_date: str, today: dict, history: l
             "lowbuy": lb_out,
             "stocks": st_out,
             "benchmark": _benchmark(snap),
+            "benchmark_horizons": bench_h,
         }
+        if pred.get("defensive_level"):
+            rec["defensive_level"] = pred.get("defensive_level")
+        if pred.get("growth_gate") is not None:
+            rec["growth_gate"] = bool(pred.get("growth_gate"))
         # 07 失效清单: score the boards we told holders to reduce/stop so the retro
         # can tell whether cutting was right (next-day return of those boards).
         inv_out = []
@@ -351,7 +466,7 @@ def evaluate_pending(data_dir: Path, snapshot_date: str, today: dict, history: l
 
 
 def refresh_holding_windows(log: list[dict]) -> list[dict]:
-    """Fill 5d/10d low-buy ETF returns once enough bars exist.
+    """Fill 3d/5d/10d low-buy ETF returns and HS300 excess once enough bars exist.
 
     Low-buy plans carry a 5~10 trading-day holding period (policy 1~4 weeks), so a
     single next-day verdict is too short. This refreshes old records from klines and
@@ -362,16 +477,34 @@ def refresh_holding_windows(log: list[dict]) -> list[dict]:
         eval_date = str(rec.get("eval_date") or "")
         if not eval_date:
             continue
+        bench_h = rec.get("benchmark_horizons")
+        if not isinstance(bench_h, dict) or not any(f"pct_{h}d" in bench_h for h in HORIZONS):
+            bench_h = _benchmark_returns(eval_date)
+            if bench_h:
+                rec["benchmark_horizons"] = bench_h
+                changed = True
         for lb in rec.get("lowbuy") or []:
             etf = lb.get("etf")
             if not etf:
                 continue
-            for key, horizon in (("etf_pct_5d", 5), ("etf_pct_10d", 10)):
+            px = None
+            for key, horizon in (("etf_pct_3d", 3), ("etf_pct_5d", 5), ("etf_pct_10d", 10)):
                 if lb.get(key) is not None:
                     continue
-                px = _kline_pct(etf, eval_date, horizon)
+                if px is None:
+                    px = _kline_pct(etf, eval_date, horizon)
                 if px and px.get(f"pct_{horizon}d") is not None:
                     lb[key] = px.get(f"pct_{horizon}d")
+                    changed = True
+            for suffix, base_key in (("1d", "etf_pct"), ("3d", "etf_pct_3d"),
+                                     ("5d", "etf_pct_5d"), ("10d", "etf_pct_10d")):
+                ex_key = "excess_1d" if suffix == "1d" else f"excess_{suffix}"
+                if lb.get(ex_key) is not None:
+                    continue
+                ret = lb.get(base_key)
+                bm = bench_h.get("pct_1d" if suffix == "1d" else f"pct_{suffix}")
+                if ret is not None and bm is not None:
+                    lb[ex_key] = round(float(ret) - float(bm), 2)
                     changed = True
     return log if changed else log
 
@@ -390,7 +523,11 @@ def _bucket_decision(decision: str) -> str:
 def compute_stats(log: list[dict], window: int = 24) -> dict:
     recent = log[-window:]
     dec: dict[str, dict] = {}
-    lb_pcts, st_pcts, rels, lb_5d, lb_10d = [], [], [], [], []
+    lb_pcts, lb_3d, lb_5d, lb_10d = [], [], [], []
+    lb_ex1, lb_ex3, lb_ex5, lb_ex10 = [], [], [], []
+    st_pcts, rels = [], []
+    def_notes: dict[str, list[float]] = {}
+    lb_dec: dict[str, list[float]] = {}
     for rec in recent:
         bench = rec.get("benchmark") or {}
         b = bench.get("创业板指")
@@ -415,16 +552,30 @@ def compute_stats(log: list[dict], window: int = 24) -> dict:
             pct = lb.get("etf_pct") if lb.get("etf_pct") is not None else lb.get("board_pct")
             if pct is not None:
                 lb_pcts.append(pct)
+                dk = str(lb.get("decision") or "其他") or "其他"
+                lb_dec.setdefault(dk, []).append(float(pct))
+            if lb.get("etf_pct_3d") is not None:
+                lb_3d.append(float(lb["etf_pct_3d"]))
             if lb.get("etf_pct_5d") is not None:
                 lb_5d.append(float(lb["etf_pct_5d"]))
             if lb.get("etf_pct_10d") is not None:
                 lb_10d.append(float(lb["etf_pct_10d"]))
+            for key, bucket in (("excess_1d", lb_ex1), ("excess_3d", lb_ex3),
+                                ("excess_5d", lb_ex5), ("excess_10d", lb_ex10)):
+                if lb.get(key) is not None:
+                    bucket.append(float(lb[key]))
         for s in rec.get("stocks") or []:
             pct = s.get("pct")
             if pct is not None:
                 st_pcts.append(pct)
                 if b is not None:
                     rels.append(pct - b)
+        lvl = rec.get("defensive_level")
+        if lvl:
+            for lb in rec.get("lowbuy") or []:
+                pct = lb.get("etf_pct") if lb.get("etf_pct") is not None else lb.get("board_pct")
+                if pct is not None:
+                    def_notes.setdefault(str(lvl), []).append(float(pct))
     dec_out = {}
     for k, v in dec.items():
         dec_out[k] = {
@@ -447,8 +598,15 @@ def compute_stats(log: list[dict], window: int = 24) -> dict:
         "recent_records": len(recent),
         "mainline_by_decision": dec_out,
         "lowbuy_next_day": agg(lb_pcts),
+        "lowbuy_3d": agg(lb_3d),
         "lowbuy_5d": agg(lb_5d),
         "lowbuy_10d": agg(lb_10d),
+        "lowbuy_excess_1d": agg(lb_ex1),
+        "lowbuy_excess_3d": agg(lb_ex3),
+        "lowbuy_excess_5d": agg(lb_ex5),
+        "lowbuy_excess_10d": agg(lb_ex10),
+        "lowbuy_by_decision": {k: agg(v) for k, v in lb_dec.items()},
+        "lowbuy_by_defensive_level": {k: agg(v) for k, v in def_notes.items()},
         "lowbuy_loss_rate": round(sum(1 for x in lb_pcts if x < 0) / len(lb_pcts) * 100, 1) if lb_pcts else None,
         "stock_pick_next_day": agg(st_pcts),
         "stock_excess_vs_index": agg(rels),

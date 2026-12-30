@@ -8,11 +8,13 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import config
+import decision
 import llm
 import portfolio
 import retro
 import sources
 import tech
+import watchlist
 
 ROOT = Path(__file__).resolve().parent
 # In the combined daily_stock_analysis repo, keep state under data/sector_brief and
@@ -547,25 +549,49 @@ def market_regime(market: dict, indices: list[dict] | None = None) -> dict:
     premium<0), only real money-in candidates qualify.
     """
     m = market or {}
-    up, down = m.get("up") or 0, m.get("down") or 0
-    total = up + down
-    up_ratio = (up / total) if total else 0.0
+    raw_up, raw_down = m.get("up"), m.get("down")
+    total = (raw_up or 0) + (raw_down or 0)
+    # Missing breadth (e.g. Eastmoney blocked from CI) must NOT be read as "0% up" ->
+    # 普跌/冰点. Treat it as unknown, use indices only as context, stay neutral for gating.
+    breadth_missing = raw_up is None or raw_down is None or total <= 0
+    up_ratio = (raw_up / total) if not breadth_missing else None
     prem = m.get("yesterday_premium")
     zt, dt = m.get("zt") or 0, m.get("dt") or 0
     score = 0
     reasons = []
-    if up_ratio >= 0.75:
-        score += 2
-        reasons.append(f"普涨({up_ratio*100:.0f}%上涨)")
-    elif up_ratio >= 0.55:
-        score += 1
-        reasons.append(f"偏暖({up_ratio*100:.0f}%上涨)")
-    elif up_ratio <= 0.25:
-        score -= 2
-        reasons.append(f"普跌({up_ratio*100:.0f}%上涨)")
-    elif up_ratio <= 0.45:
-        score -= 1
-        reasons.append(f"偏弱({up_ratio*100:.0f}%上涨)")
+    if not breadth_missing:
+        if up_ratio >= 0.75:
+            score += 2
+            reasons.append(f"普涨({up_ratio*100:.0f}%上涨)")
+        elif up_ratio >= 0.55:
+            score += 1
+            reasons.append(f"偏暖({up_ratio*100:.0f}%上涨)")
+        elif up_ratio <= 0.25:
+            score -= 2
+            reasons.append(f"普跌({up_ratio*100:.0f}%上涨)")
+        elif up_ratio <= 0.45:
+            score -= 1
+            reasons.append(f"偏弱({up_ratio*100:.0f}%上涨)")
+    else:
+        idx_pcts = []
+        for idx in indices or []:
+            try:
+                if idx.get("pct") is not None:
+                    idx_pcts.append(float(idx["pct"]))
+            except (TypeError, ValueError):
+                continue
+        if idx_pcts:
+            avg = sum(idx_pcts) / len(idx_pcts)
+            if avg <= -1.5:
+                score -= 1
+                reasons.append(f"涨跌家数缺失，指数均值{avg:+.1f}%偏弱")
+            elif avg >= 1.0:
+                score += 1
+                reasons.append(f"涨跌家数缺失，指数均值{avg:+.1f}%偏强")
+            else:
+                reasons.append(f"涨跌家数缺失，指数均值{avg:+.1f}%")
+        else:
+            reasons.append("涨跌家数与指数均缺失，按中性处理")
     if prem is not None:
         if prem >= 2:
             score += 2
@@ -582,29 +608,74 @@ def market_regime(market: dict, indices: list[dict] | None = None) -> dict:
     if dt >= 40:
         score -= 2
         reasons.append(f"跌停{dt}家")
-    if score >= 3:
-        phase = "高潮/普涨"
-    elif score >= 1:
-        phase = "偏暖"
-    elif score >= -1:
-        phase = "震荡"
-    elif score >= -3:
-        phase = "偏弱"
+    if breadth_missing:
+        phase = "数据缺失"
+        # Unknown regime is never allowed to trigger hot/washed-out gates.
+        hot = False
+        washed = False
+        lowbuy_gate = ("涨跌家数缺失：不按普涨/普跌处理，默认偏观望；06 低吸仅按板块自身资金与价格确认")
     else:
-        phase = "冰点/普跌"
-    # hot: 普涨/偏暖 + 溢价偏高的日子 → 次日低吸必须等确认（回测：12-21 分数5、12-24 分数2
-    # 两天的 06 推荐次日分别是 -2.68% / -3.20%）。阈值取 2，宁可错过不可追高。
-    hot = score >= 2
-    washed = score <= -2
+        if score >= 3:
+            phase = "高潮/普涨"
+        elif score >= 1:
+            phase = "偏暖"
+        elif score >= -1:
+            phase = "震荡"
+        elif score >= -3:
+            phase = "偏弱"
+        else:
+            phase = "冰点/普跌"
+        # hot: 普涨/偏暖 + 溢价偏高的日子 → 次日低吸必须等确认（回测：12-21 分数5、12-24 分数2
+        # 两天的 06 推荐次日分别是 -2.68% / -3.20%）。阈值取 2，宁可错过不可追高。
+        hot = score >= 2
+        washed = score <= -2
+        lowbuy_gate = ("情绪高位(普涨/高溢价)后次日低吸容易接最后一棒：06 只能给「观望/等确认」，不得给「加仓」；"
+                       "必须等开盘 30 分钟量比>1.2 且板块主力转正" if hot else
+                       ("情绪冰点/普跌：只保留「20日主力仍为正 + 今日逆势收涨/家数过半」的强承接，"
+                        "其余一律观望" if washed else "情绪中性：按常规条件筛低吸"))
     return {
-        "phase": phase, "score": score, "up_ratio": round(up_ratio * 100, 1),
+        "phase": phase, "score": score,
+        "up_ratio": (round(up_ratio * 100, 1) if up_ratio is not None else None),
         "premium": prem, "zt": zt, "dt": dt,
+        "breadth_missing": breadth_missing,
         "hot": hot, "washed_out": washed,
-        "lowbuy_gate": ("情绪高位(普涨/高溢价)后次日低吸容易接最后一棒：06 只能给「观望/等确认」，不得给「加仓」；"
-                        "必须等开盘 30 分钟量比>1.2 且板块主力转正" if hot else
-                        ("情绪冰点/普跌：只保留「20日主力仍为正 + 今日逆势收涨/家数过半」的强承接，"
-                         "其余一律观望" if washed else "情绪中性：按常规条件筛低吸")),
+        "lowbuy_gate": lowbuy_gate,
         "reasons": reasons,
+    }
+
+
+def assess_data_quality(market: dict, *, industries: list | None = None,
+                        concepts: list | None = None, indices: list | None = None,
+                        news: list | None = None) -> dict:
+    """Score whether the core data needed for a reliable tape read is present.
+
+    Missing breadth/limit-up stats are common CI outages; marking them explicitly
+    stops downstream rules from turning a blank into "普跌".
+    """
+    m = market or {}
+    missing: list[str] = []
+    up, down = m.get("up"), m.get("down")
+    if up is None or down is None or ((up or 0) + (down or 0)) <= 0:
+        missing.append("涨跌家数")
+    if m.get("zt") is None:
+        missing.append("涨停家数")
+    if m.get("dt") is None:
+        missing.append("跌停家数")
+    if industries is not None and not industries:
+        missing.append("行业行情")
+    if concepts is not None and not concepts:
+        missing.append("概念行情")
+    if indices is not None and not indices:
+        missing.append("指数行情")
+    if news is not None and not news:
+        missing.append("新闻")
+    total = 7
+    score = round((total - len(missing)) / total * 100)
+    return {
+        "score": score,
+        "level": "完整" if score >= 85 else ("部分缺失" if score >= 55 else "严重缺失"),
+        "missing": missing,
+        "breadth_ok": "涨跌家数" not in missing,
     }
 
 
@@ -1183,6 +1254,9 @@ def build(options: dict | None = None) -> dict:
         "concepts": sources.fetch_concepts,
         "indices": sources.fetch_indices,
         "market": sources.fetch_breadth_and_limits,
+        # Defensive anchors (央企红利/红利低波/银行/煤炭/电力) are tracked ONLY to read
+        # whether money is rotating to defense; they are never buy candidates.
+        "defensive": sources.fetch_defensive_anchors,
     }
     if not options.get("no_global"):
         jobs["team"] = sources.fetch_team_volume
@@ -1203,7 +1277,8 @@ def build(options: dict | None = None) -> dict:
     news = fetched.get("news") if isinstance(fetched.get("news"), dict) else {"items": [], "errors": []}
     for key, label in (("industries", "industries"), ("concepts", "concepts"),
                        ("indices", "indices"), ("market", "market"), ("news", "news"),
-                       ("global", "global"), ("team", "team volume"), ("style", "style")):
+                       ("global", "global"), ("team", "team volume"), ("style", "style"),
+                       ("defensive", "defensive anchors")):
         val = fetched.get(key)
         if isinstance(val, Exception):
             errors.append(f"{label}: {val}")
@@ -1234,6 +1309,9 @@ def build(options: dict | None = None) -> dict:
     team_volume: dict = fetched.get("team") if isinstance(fetched.get("team"), dict) else {}
     if reuse and not team_volume and cache.get("team_volume"):
         team_volume = cache.get("team_volume") or {}
+    defensive_raw: dict = fetched.get("defensive") if isinstance(fetched.get("defensive"), dict) else {}
+    if session == "intraday" and cache.get("defensive_anchors"):
+        defensive_raw = defensive_raw or dict(cache.get("defensive_anchors") or {})
 
     if not options.get("no_news"):
         archive_news(news.get("items") or [], since)
@@ -1259,6 +1337,27 @@ def build(options: dict | None = None) -> dict:
     clean_concepts = [r for r in concepts if not is_junk_board(r["name"])]
     national_team = sources.build_national_team(team_volume, global_markets)
     views = foreign_views(tagged, industries, clean_concepts)
+
+    # Macro liquidity & defensive flow: DXY + 央企红利/红利低波/银行/煤炭/电力 vs
+    # high-beta growth. Never recommends buying 红利; it is an early risk-off gate.
+    def_anchors = decision.aggregate_defensive_anchors(defensive_raw)
+    growth_rows = [r for r in (industries + clean_concepts) if decision.is_growth_board(r.get("name") or "")]
+    def_flow = decision.defensive_flow(
+        dxy=(global_markets.get("fx") or {}),
+        anchors=def_anchors,
+        high_beta=growth_rows,
+        bonds=(global_markets.get("bonds") or {}),
+    )
+    if session == "intraday" and not def_anchors and cache.get("defensive_flow"):
+        def_flow = dict(cache.get("defensive_flow") or def_flow)
+
+    # Deterministic gate: in a defense rotation (资金流向防御), high-beta growth boards
+    # cannot be added to; never buy the defensive ETFs themselves.
+    growth_gate = bool(def_flow.get("growth_gate"))
+    if growth_gate:
+        for row in mainline_rank:
+            if decision.is_growth_board(row.get("name") or ""):
+                row["defensive_gate"] = True
 
     long_trend: list[dict] = []
     week_trend: dict = {}
@@ -1364,17 +1463,52 @@ def build(options: dict | None = None) -> dict:
                 t = r.get("turnover") or 0
                 return (r.get("main20") or 0) > 0 and t > 0 and (r.get("main20") or 0) / t > 1.5
 
-            prelim_lb = [r for r in industries + focus + consumers
-                         if (r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6
-                         and not _lb_artifact(r)
-                         and not single_leader_warning(industries + clean_concepts, r.get("name") or "")]
-            prelim_lb.sort(key=lambda r: -(r.get("main20") or 0))
+            def _confirmed_reversal(r: dict) -> bool:
+                m5 = r.get("main5") or 0
+                pct = r.get("pct") or 0
+                up, total = r.get("up") or 0, r.get("total") or 0
+                return m5 > 0 or pct >= 0 or (total > 0 and up / total >= 0.5)
+
+            # Low-buy candidate pool: pullback (20d inflow positive) + confirmed
+            # bottom reversal (today strong inflow with price/breadth confirmation).
+            # Defensive boards (银行/煤炭/电力/红利) are excluded: tracked only as
+            # risk-off anchors, never as buy candidates.
+            prelim_lb: list[tuple[float, str]] = []
+            for r in industries + focus + consumers:
+                nm = r.get("name") or ""
+                if not nm or decision.is_defensive_board(nm):
+                    continue
+                if _lb_artifact(r) or single_leader_warning(industries + clean_concepts, nm):
+                    continue
+                pullback = (r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6
+                reversal = ((r.get("main") or 0) >= 10 and (r.get("pct5") or 0) <= 12
+                            and _confirmed_reversal(r))
+                if decision.is_growth_board(nm) and def_flow.get("growth_gate"):
+                    continue
+                if pullback or reversal:
+                    score = (r.get("main20") or 0) + (r.get("main") or 0) * 2
+                    prelim_lb.append((score, nm))
+            prelim_lb.sort(key=lambda kv: -kv[0])
             board_names = []
-            for r in prelim_lb[:8]:
-                nm = r.get("name")
+            for _, nm in prelim_lb:
+                if len(board_names) >= 10:
+                    break
                 if nm and nm not in board_names:
                     board_names.append(nm)
             lowbuy_etfs = sources.fetch_lowbuy_etfs(board_names)
+            board_index = {r.get("name"): r for r in industries + clean_concepts}
+            for nm, info in lowbuy_etfs.items():
+                row = board_index.get(nm) or {}
+                info["_board"] = {
+                    "name": nm,
+                    "main20": row.get("main20"),
+                    "main": row.get("main"),
+                    "main5": row.get("main5"),
+                    "pct": row.get("pct"),
+                    "pct5": row.get("pct5"),
+                    "tier": "主线候选" if row.get("pct", 0) > 1.2 else "观察",
+                    "single_leader_risk": bool(single_leader_warning(industries + clean_concepts, nm)),
+                }
         except Exception as exc:  # noqa: BLE001
             errors.append(f"lowbuy_etfs: {exc}")
 
@@ -1512,6 +1646,68 @@ def build(options: dict | None = None) -> dict:
 
     title_date = brief_time.strftime("%Y-%m-%d")
     regime = market_regime(market, indices)
+    data_quality = assess_data_quality(market, industries=industries, concepts=clean_concepts,
+                                       indices=indices, news=tagged)
+
+    # User watchlist (real holdings + themes the user cares about): dynamic daily
+    # health check, never hardwired. Holdings may change any day and are re-read each run.
+    watch_eval: dict = {}
+    try:
+        watch_cfg = watchlist.load(DATA)
+        watch_cfg["source"] = watch_cfg.get("source") or "default"
+        wl_codes = []
+        for item in (watch_cfg.get("holdings") or []) + (watch_cfg.get("watch") or []):
+            c = watchlist.norm_code(item.get("code") or "")
+            if c and c not in wl_codes:
+                wl_codes.append(c)
+        etf_codes = [c for c in wl_codes if c.startswith(("sh51", "sh56", "sh58", "sz15", "sz16"))]
+        stock_codes = [c for c in wl_codes if c not in etf_codes]
+        wl_quotes = sources.fetch_etf_quotes(etf_codes) if etf_codes else {}
+        wl_indicators: dict[str, dict] = {}
+        for c, q in wl_quotes.items():
+            if q.get("close") is not None:
+                # normalize quote keys to the indicator schema
+                wl_indicators[c] = {
+                    "close": q.get("close"),
+                    "pct": q.get("pct"),
+                    "ret5": q.get("ret5"),
+                    "vol_ratio": q.get("vol_ratio"),
+                    "ma5": q.get("ma5"),
+                    "ma20": q.get("ma20"),
+                }
+        # Personal stocks: own quote + MA5/MA20/ret5 (no board ETF fallback).
+        if stock_codes and session != "intraday":
+            for c in stock_codes[:40]:
+                try:
+                    sq = watchlist._stock_quote(c)
+                    if sq:
+                        wl_quotes[c] = sq
+                        wl_indicators[c] = dict(sq)
+                except Exception:  # noqa: BLE001
+                    continue
+        # Fill MA levels from daily kline; missing data stays None (never treated as break).
+        missing_ind = [c for c in etf_codes if c not in wl_indicators or wl_indicators[c].get("ma20") is None]
+        if missing_ind and session != "intraday":
+            for c in missing_ind[:12]:
+                try:
+                    rows = sources._etf_kline(c, days=60)
+                    ind = sources._etf_indicators(rows)
+                    if ind:
+                        wl_indicators[c] = {**wl_indicators.get(c, {}), **ind}
+                except Exception:  # noqa: BLE001
+                    continue
+        watch_eval = watchlist.evaluate({
+            "industries": industries,
+            "all_concepts": clean_concepts,
+            "focus_concepts": focus,
+            "defensive_flow": def_flow,
+            "market_regime": regime,
+            "lowbuy_etfs": lowbuy_etfs,
+            "data_quality": data_quality,
+        }, watch_cfg, wl_indicators, wl_quotes)
+        watch_eval["quotes"] = wl_quotes
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"watchlist: {exc}")
 
     # Persistent model-follow paper portfolio: carry holdings, execute pending
     # conditional orders, valuate, and (premarket/midday only) place at most one
@@ -1531,10 +1727,11 @@ def build(options: dict | None = None) -> dict:
         portfolio.valuate(port_state, quotes, date=snapshot_date or title_date)
         if session in ("premarket", "midday"):
             portfolio.generate_orders(port_state, {
-                "lowbuy_etfs": {k: {**v, "lb_type": "回踩承接"} for k, v in lowbuy_etfs.items()},
+                "lowbuy_etfs": lowbuy_etfs,
                 "market_regime": regime,
                 "mainline_rank": mainline_rank,
                 "lead_radar": lead_signal_radar(tagged, industries, clean_concepts),
+                "defensive_flow": def_flow,
             }, session, title_date)
             # refresh quotes for any newly added conditional code
             new_codes = [o.get("code") for o in port_state.get("pending", []) if o.get("side") == "buy"]
@@ -1605,7 +1802,11 @@ def build(options: dict | None = None) -> dict:
         "long_trend": long_trend,
         "week_trend": week_trend,
         "prev_trend": load_prev_trend(snapshot_date),
-        "market_regime": market_regime(market, indices),
+        "market_regime": regime,
+        "data_quality": data_quality,
+        "watchlist": watch_eval,
+        "defensive_flow": def_flow,
+        "defensive_anchors": def_anchors,
         "overseas_policy_shock": overseas_policy_shock(tagged, industries, clean_concepts),
         "lead_radar": lead_signal_radar(tagged, industries, clean_concepts),
         "single_leader_warnings": [w for w in (
@@ -1647,6 +1848,8 @@ def build(options: dict | None = None) -> dict:
         # Intraday flash is a short 5-block note, not the 10-section brief: do NOT
         # reorder/normalize sections or overwrite last_brief / predictions with it.
         body = llm.reorder_sections(body)
+        body = llm.inject_watchlist(body, context)
+        body = llm.inject_data_quality(body, context)
     # Protect **利好**/**利空** markers (they drive red/green coloring) before capping bold spans.
     body = re.sub(r"\*\*(利好|利空)\*\*", r"__SENT_\1__", body)
     body = llm.limit_bold(body, max_bold=40)
@@ -1687,6 +1890,10 @@ def build(options: dict | None = None) -> dict:
                 "team_volume": team_volume,
                 "national_team": national_team,
                 "foreign_views": views,
+                "defensive_anchors": defensive_raw,
+                "defensive_flow": def_flow,
+                "data_quality": data_quality,
+                "watchlist": {k: v for k, v in watch_eval.items() if k != "quotes"},
                 "portfolio": portfolio.summary_for_llm(port_state) if port_state else {},
                 "portfolio_stats": port_stats,
                 "indices_style": indices_style,
@@ -1698,11 +1905,12 @@ def build(options: dict | None = None) -> dict:
         except Exception as exc:  # noqa: BLE001
             errors.append(f"session cache: {exc}")
         # Archive structured calls so the next closed session can score them against reality.
-        if llm_used:
-            try:
-                retro.save_prediction(DATA, title_date, session, snapshot_date, body, context)
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"retro save: {exc}")
+        # Save in template mode too (fallback builds structured calls from context), otherwise
+        # a model outage breaks the retro loop and leaves predictions empty.
+        try:
+            retro.save_prediction(DATA, title_date, session, snapshot_date, body, context)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"retro save: {exc}")
     # Only a full-day snapshot should become the "previous" trend baseline for 09.
     try:
         save_trend_state(snapshot_date, week_trend, full_day=(session not in ("midday", "intraday")))

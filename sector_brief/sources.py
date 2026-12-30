@@ -850,15 +850,69 @@ def fetch_asia_peers() -> list[dict]:
     return out
 
 
+def _fx_from_frankfurter(days: int = 40) -> dict:
+    """DXY proxy + USD/CNY proxy from ECB daily FX rates (Frankfurter), no key needed.
+
+    Frankfurter `base=USD` gives units of each currency per 1 USD:
+      EUR=1/EURUSD, GBP=1/GBPUSD, JPY=USDJPY, CAD=USDCAD, SEK=USDSEK, CHF=USDCHF.
+    Official ICE DXY formula:
+      DXY = 50.14348112 * EURUSD^-0.576 * USDJPY^0.136 * GBPUSD^-0.119
+            * USDCAD^0.091 * USDSEK^0.042 * USDCHF^0.036
+    Substituting the inverted EUR/GBP/CHF quotes gives:
+      DXY = 50.14348112 * EUR^0.576 * JPY^0.136 * GBP^0.119
+            * CAD^0.091 * SEK^0.042 * CHF^-0.036.
+    Used only when Eastmoney/Sina live FX quotes are unreachable (SChannel/TLS blocks).
+    Note: Frankfurter is daily ECB reference data (T-1), not intraday.
+    """
+    out: dict = {}
+    try:
+        start = (datetime.now(CST) - timedelta(days=days)).strftime("%Y-%m-%d")
+        raw = http(f"https://api.frankfurter.dev/v1/{start}..?base=USD&symbols=EUR,JPY,GBP,CAD,SEK,CHF,CNY", timeout=12, tries=2)
+        data = json.loads(raw.decode("utf-8", "replace"))
+        rates = data.get("rates") or {}
+        dates = sorted(rates)
+        if len(dates) < 2:
+            return out
+        need = ("EUR", "JPY", "GBP", "CAD", "SEK", "CHF")
+        dxy_pts = []
+        for d in dates:
+            r = rates[d]
+            if all(k in r for k in need):
+                v = (50.14348112
+                     * r["EUR"] ** 0.576 * r["JPY"] ** 0.136
+                     * r["GBP"] ** 0.119 * r["CAD"] ** 0.091
+                     * r["SEK"] ** 0.042 * (1.0 / r["CHF"]) ** 0.036)
+                dxy_pts.append((d, v))
+        if len(dxy_pts) >= 2:
+            (_, cur), (_, prev) = dxy_pts[-1], dxy_pts[-2]
+            out["dxy"] = {
+                "price": round(cur, 3),
+                "pct": round((cur / prev - 1) * 100, 3) if prev else None,
+                "ret5": round((cur / dxy_pts[-6][1] - 1) * 100, 3) if len(dxy_pts) >= 6 else None,
+                "date": dxy_pts[-1][0], "source": "frankfurter_proxy",
+            }
+        cny_pts = [(d, rates[d]["CNY"]) for d in dates if "CNY" in rates[d]]
+        if len(cny_pts) >= 2:
+            (_, c_cur), (_, c_prev) = cny_pts[-1], cny_pts[-2]
+            out["usdcnh"] = {
+                "price": round(c_cur, 4),
+                "pct": round((c_cur / c_prev - 1) * 100, 3) if c_prev else None,
+                "date": cny_pts[-1][0], "source": "frankfurter_cny_proxy",
+            }
+    except Exception:  # noqa: BLE001
+        return out
+    return out
+
+
 def fetch_dollar_and_cnh() -> dict:
-    """Dollar index (UDI) and offshore yuan (USD/CNH) from Eastmoney; fall back to Sina fx."""
+    """Dollar index (UDI) and offshore yuan (USD/CNH) from Eastmoney; fall back to Sina fx + Frankfurter DXY proxy."""
     out: dict = {}
     try:
         q = urllib.parse.urlencode({
             "fltt": "2", "secids": "100.UDI,100.USDCNH", "fields": "f2,f3,f4,f12,f14",
         })
         data = get_json("https://push2.eastmoney.com/api/qt/ulist.np/get?" + q,
-                        {"Referer": "https://quote.eastmoney.com/"})
+                        {"Referer": "https://quote.eastmoney.com/"}, timeout=6, tries=1)
         for item in (data.get("data") or {}).get("diff") or []:
             code = item.get("f12")
             if code == "UDI":
@@ -871,7 +925,7 @@ def fetch_dollar_and_cnh() -> dict:
         pass
     # Fallback: Sina fx_susdcnh (offshore yuan). DXY has no stable free Sina symbol, so skip it.
     try:
-        raw = http("https://hq.sinajs.cn/list=fx_susdcnh", {"Referer": "https://finance.sina.com.cn/"}).decode("gbk", "replace")
+        raw = http("https://hq.sinajs.cn/list=fx_susdcnh", {"Referer": "https://finance.sina.com.cn/"}, timeout=6, tries=1).decode("gbk", "replace")
         m = re.search(r'="([^"]*)"', raw)
         if m and m.group(1):
             p = m.group(1).split(",")
@@ -879,6 +933,12 @@ def fetch_dollar_and_cnh() -> dict:
             out["usdcnh"] = {"price": round(price, 4), "pct": round((price / prev - 1) * 100, 3) if prev else None}
     except Exception:  # noqa: BLE001
         pass
+    if "dxy" not in out or "usdcnh" not in out:
+        proxy = _fx_from_frankfurter()
+        if "dxy" not in out and proxy.get("dxy"):
+            out["dxy"] = proxy["dxy"]
+        if "usdcnh" not in out and proxy.get("usdcnh"):
+            out["usdcnh"] = proxy["usdcnh"]
     return out if out else {"error": "dxy/usdcnh unavailable"}
 
 
@@ -1659,6 +1719,45 @@ def fetch_lowbuy_etfs(boards: list[str]) -> dict:
                 if ind:
                     out[name] = {"code": code, "name": etf_name, **ind}
                 break
+    return out
+
+
+DEFENSIVE_ETFS = [
+    ("sh561580", "央企红利ETF华泰柏瑞", "央企红利"),
+    ("sh560700", "央企红利ETF广发", "央企红利"),
+    ("sh512890", "红利低波ETF华泰柏瑞", "红利低波"),
+    ("sh510880", "红利ETF华泰柏瑞", "红利"),
+    ("sh515180", "红利ETF易方达", "红利"),
+    ("sh512800", "银行ETF华宝", "银行"),
+    ("sh515220", "煤炭ETF国泰", "煤炭"),
+    ("sh561560", "电力ETF华泰柏瑞", "电力"),
+]
+
+
+def fetch_defensive_anchors() -> dict[str, dict]:
+    """Daily indicators for defensive / dividend anchors (央企红利/红利低波/银行/煤炭/电力).
+
+    These are tracked only to read whether money is rotating to defense; they are
+    never buy candidates (the reader explicitly does not trade them). Uses Tencent
+    klines, which work reliably on Windows/GitHub runners.
+    """
+    out: dict[str, dict] = {}
+
+    def _one(item: tuple[str, str, str]) -> tuple[str, dict] | None:
+        code, label, klass = item
+        try:
+            rows = _etf_kline(code, days=60)
+            ind = _etf_indicators(rows)
+            if ind:
+                return code, {"name": label, "class": klass, **ind}
+        except Exception:  # noqa: BLE001
+            return None
+        return None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(DEFENSIVE_ETFS))) as ex:
+        for res in ex.map(_one, DEFENSIVE_ETFS):
+            if res:
+                out[res[0]] = res[1]
     return out
 
 

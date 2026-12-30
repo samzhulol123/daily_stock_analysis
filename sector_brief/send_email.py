@@ -439,7 +439,21 @@ def _callout_section(lines: list[str]) -> str:
 
     if blocks["board"]:
         rows.append(block_head("盘面与情绪", "#64748b"))
-        rows.append(bullet_rows(blocks["board"], "#94a3b8"))
+        # Highlight the defensive-flow radar line separately so "资金流向防御" never
+        # gets lost among ordinary board bullets.
+        def_items = [x for x in blocks["board"] if "资金流向防御" in x]
+        other_board = [x for x in blocks["board"] if "资金流向防御" not in x]
+        if other_board:
+            rows.append(bullet_rows(other_board, "#94a3b8"))
+        for x in def_items:
+            worse = any(k in x for k in ("防御预警", "强美元"))
+            fg, bg, bar = (("#991b1b", "#fef2f2", "#dc2626") if worse
+                           else ("#92400e", "#fffbeb", "#d97706"))
+            rows.append(
+                f'<div style="margin:5px 15px;padding:9px 12px;background:{bg};border-radius:8px;border-left:4px solid {bar}">'
+                f'<div style="font-size:13px;line-height:1.65;font-weight:600;color:{fg}">'
+                f'{_sentiment_spans(_bold_boards(_dir_span(_inline(x))))}</div></div>'
+            )
     if blocks["trends"]:
         rows.append(block_head("今日推演", ACCENT))
         tr = "".join(
@@ -853,6 +867,48 @@ def _portfolio_holdings(lines: list[str]) -> str:
             f'<div style="margin:10px 0;padding:10px 12px;border:1px solid #e2e8f0;border-radius:10px;background:{bg}">'
             f'<div style="font-size:13.5px;font-weight:700;color:{fg};margin-bottom:4px">{html.escape(label)}</div>'
             f'{rows}</div>'
+        )
+    return "".join(out)
+
+
+def _watchlist_section(lines: list[str]) -> str:
+    """Render the deterministic 持仓与观察体检 section (dynamic, per-run, no LLM)."""
+    groups: dict[str, list[str]] = {}
+    order: list[str] = []
+    cur = ""
+    for raw in lines or []:
+        txt = _strip_bullet(str(raw).strip()).strip()
+        if not txt:
+            continue
+        m = re.match(r"^\*\*(.+?)\*\*\s*[:：]?\s*(.*)$", txt)
+        if m and any(k in m.group(1) for k in ("动态告警", "持仓体检", "观察池")):
+            cur = m.group(1)
+            if cur not in groups:
+                groups[cur] = []
+                order.append(cur)
+            rest = m.group(2).strip()
+            if rest:
+                groups[cur].append(rest)
+            continue
+        if cur:
+            groups[cur].append(txt)
+    if not order:
+        return _bullets(lines)
+    colors = {"动态告警": "#b91c1c", "持仓体检": "#1d4ed8", "观察池": "#0f766e"}
+    out = []
+    for head in order:
+        items = groups.get(head) or []
+        if not items:
+            continue
+        out.append(
+            f'<div style="margin:8px 0 4px;padding:9px 11px;background:#f8fafc;border:1px solid #e2e8f0;'
+            f'border-radius:8px"><div style="font-size:12px;font-weight:800;color:{colors.get(head, "#334155")};'
+            f'margin-bottom:3px">{html.escape(head)}</div>'
+            + "".join(
+                f'<div style="font-size:13px;line-height:1.65;color:{TEXT};margin:3px 0">'
+                f'{_sentiment_spans(_bold_boards(_dir_span(_inline(x))))}</div>' for x in items
+            )
+            + '</div>'
         )
     return "".join(out)
 
@@ -1592,12 +1648,22 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
     reading_min = max(1, round(plain_chars / 450))
     parts: list[str] = [_hero(b, reading_min)]
 
-    # Order strictly by section number, so the model cannot break the right/left adjacency.
-    def _sec_num(item: tuple[str, list[str]]) -> int:
-        m = re.match(r"\s*(\d{1,2})", item[0])
-        return int(m.group(1)) if m else 99
+    # Order strictly by section number so the model cannot break the right/left
+    # adjacency; unnumbered deterministic blocks (数据质量 / 持仓与观察体检) keep
+    # authored order: 数据质量 first, 持仓与观察体检 right before 07.
+    def _sec_sort(item: tuple[int, str, list[str]]) -> tuple[float, int]:
+        idx, name, _ = item
+        m = re.match(r"\s*(\d{1,2})", name)
+        if m:
+            return (float(int(m.group(1))), idx)
+        if name.startswith("数据质量"):
+            return (0.5, idx)
+        if "持仓与观察体检" in name:
+            return (6.95, idx)
+        return (99.0, idx)
 
-    sections = sorted(b.sections, key=_sec_num)
+    sections = [(n, l) for _, n, l in sorted(
+        ((i, n, l) for i, (n, l) in enumerate(b.sections)), key=_sec_sort)]
 
     def render_section(name: str, lines: list[str]) -> str:
         num, title = (name.split(" ", 1) + [""])[:2]
@@ -1682,6 +1748,8 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
                     + '</div>') if reduce_heads else ''
             raw_lines = [_strip_bullet(l) if not (l.startswith("__SUB__") or l.startswith("__FORECAST__")) else l for l in kept]
             return out + legend + warn + _lowbuy_cards(raw_lines)
+        if "持仓与观察体检" in title or title in ("持仓体检", "观察池与告警"):
+            return out + _watchlist_section(clean)
         if title in ("理想持仓", "理想仓位", "理想持仓（模型跟单组合，连续账本）"):
             legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
                       '连续跟单组合：延续上期持仓，仅列今日真正需要执行的调仓、挂单、止损与持有清单。</div>')
@@ -1692,6 +1760,8 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
                       '石油/黄金/锂电资源等大宗与资源：只看位置与资金，不与科技主线抢位置；每行末尾给"能不能跟"。</div>')
             raw_lines = [_strip_bullet(l) if not (l.startswith("__SUB__") or l.startswith("__FORECAST__")) else l for l in lines]
             return out + legend + _commodity_section(raw_lines)
+        if title.startswith("数据质量"):
+            return out + _bullets(clean, color="#d97706")
         if title == "隔夜外盘":
             return out + _data_rows(clean)
         if title == "政策与消息面":

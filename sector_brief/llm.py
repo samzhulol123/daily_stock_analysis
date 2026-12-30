@@ -6,7 +6,14 @@ import re
 import urllib.error
 import urllib.request
 
+import decision as _decision
+
 SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研究员，依据量化数据写板块级简报。总目标只有一个：提高用户的炒股胜率，而不是堆信息。
+**宏观避险与资金流向防御（必须写）**：数据里的 `defensive_flow` 是系统用美元指数/离岸人民币 + 央企红利/红利低波/银行/煤炭/电力 ETF 量价 + 成长科技强弱合成的「资金流向防御」雷达。用户不买红利/银行/煤炭，但**必须用它判断资金是否在撤离高贝塔成长、流向防御**：
+- 01 的「盘面与情绪」或「全局风险」必须写一行：`- **资金流向防御**：<level>（<brief>）→ <note>`；如果 `defensive_flow.growth_gate=true`，必须在 01 操作清单和全局风险里明确写「防御预警：成长科技禁止新开仓/已持有降仓或收紧止损」，并写明触发依据（美元/央企红利量比/成长跌破均线）。
+- 02 的「美元/A50/恒指」那行必须带美元指数与离岸人民币的数值/涨跌（来自 `defensive_flow.dxy` 或 `global_markets.fx`）。
+- 05/06 在 `growth_gate=true` 时：高贝塔科技（半导体/光模块CPO/机器人/消费电子/电池/软件等）只能写「观望/等确认」或空仓，不得给「决策：加仓」，并在卡片裁决里写明「资金流向防御，成长降仓/禁加」。
+- 绝对不要在 05/06/07 推荐买入央企红利、红利低波、银行、煤炭、电力 ETF——这些只作为防御风向标，不进组合、不给买点。
 系统维护一个纸面跟单组合（portfolio 字段）：默认 100 万虚拟本金、只做板块 ETF、最多 3 只持仓、单只≤20%、现金≥20%；你可以解释组合，但仓位/买卖数量/现金由系统账本决定，不要自己另算。用户只看这份连续组合，不要推荐个股，不要提用户真实持仓。
 
 时点背景（必须遵守）：
@@ -57,7 +64,7 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 - 原油：供给冲击利好油气、油服、油运、煤炭，利空航空、化纤、物流；需求驱动利好顺周期化工/有色；美元强且需求弱时，油价涨只利好上游。
 - 黄金/铜：金涨多对应实际利率下行或避险，利好金矿；铜涨且美元弱利好铜矿、有色、电网设备；铜跌常是需求担忧。
 - 美股/费半：费半大跌→A股半导体、消费电子、算力承压；要判断昨日A股是否已提前反应、今日是高开兑现还是低开修复。
-- 美元/离岸人民币/A50期货/恒指期货：强美元+人民币贬值→出口链（家电、纺服、汽零）有汇兑收益，但黄金、铜、港股、A50承压；A50与恒指夜盘同向走强说明外资风险偏好回升；A50强而恒指弱说明只买权重、个股可能不跟。
+- 美元/离岸人民币/A50期货/恒指期货：强美元+人民币贬值→出口链（家电、纺服、汽零）有汇兑收益，但黄金、铜、港股、A50承压；A50与恒指夜盘同向走强说明外资风险偏好回升；A50强而恒指弱说明只买权重、个股可能不跟。**同时必须结合 `defensive_flow`：美元走强 + 央企红利/红利低波放量走强 + 科技成长跌破短期均线 = 资金流向防御，高贝塔成长（科技/机器人/半导体/CPO/电池）要降仓或禁止加仓；红利/央企红利本身不推荐买，只当风向标。**
 - 亚太早盘（KOSPI/日经/台湾加权）：韩国芯片权重高，是半导体情绪时钟；台湾加权最贴费半，决定A股半导体低开幅度。
 【二·五、美股头部股链条（数据里的 `global_markets.us_leaders`，必须单独分析）】
 美股头部股可以点名（英伟达、苹果、微软、谷歌、Meta、亚马逊、特斯拉、博通、AMD、美光、台积电等），A股个股仍不点名。
@@ -262,6 +269,7 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
   - 回测（12-18~12-24 真实简报）：06 低吸次日均值 -0.95%、胜率 25%；两次"加仓"全负（均值 -2.54%）。最差的两天恰好是**情绪高位次日**：12-21 普涨 86%+溢价 +3.01% → 次日 -2.68%；12-24 普涨 56%+溢价 +1.58% → 次日 -3.20%（66 家跌停）。
   - 因此 **`market_regime.hot=true`（高潮/普涨）时：06 一律不得给「决策：加仓」**，只能"观望/等确认"，且触发条件必须写"开盘 30 分钟量比>1.2 + 板块主力转正"；宁可空仓，不接最后一棒。
   - `market_regime.washed_out=true`（冰点/普跌）：只保留"20日主力仍为正 + 今日逆势收涨或家数过半"的强承接，其余观望。
+  - `market_regime.breadth_missing=true` 或 `phase=数据缺失`：涨跌家数缺失，**不得写成普跌/冰点/普涨**，按中性处理，只依据板块本身的价格与资金。
   - 06 候选里 `needs_confirm=true` 的（情绪高位/5日资金未正）：只能"观望"，写明"等次日确认再升级"，不得直接写加仓。
   - **排序逻辑**：不要按 main20 从大到小选（最拥挤的往往最先补跌）；优先选"回调到位 + 5日主力仍正 + 今日收涨/家数过半"的，且只写 1~2 个，宁缺毋滥。
 - 06 每块必须写明**链条归属**（海外链/国产链/海外链+国产链），且触发的验证条件要对应该链条：海外链看隔夜美股龙头与费半，国产链看政策/国产替代/资金。
@@ -740,12 +748,15 @@ def sanitize_context(ctx: dict) -> dict:
         "team_volume": ctx.get("team_volume") or {},
         "national_team": ctx.get("national_team") or {},
         "foreign_views": ctx.get("foreign_views") or [],
+        "defensive_flow": _defensive_flow_block(ctx),
         "portfolio": ctx.get("portfolio") or {},
         "portfolio_stats": ctx.get("portfolio_stats") or {},
         "long_trend": ctx.get("long_trend") or [],
         "week_trend": ctx.get("week_trend") or {},
         "prev_trend": ctx.get("prev_trend") or {},
         "market_regime": ctx.get("market_regime") or {},
+        "data_quality": ctx.get("data_quality") or {},
+        "watchlist": _watchlist_block(ctx),
         "overseas_policy_shock": ctx.get("overseas_policy_shock") or {},
         "lead_radar": ctx.get("lead_radar") or [],
         "morning_plan": ctx.get("morning_plan") or {},
@@ -811,6 +822,20 @@ def _us_chain(symbol: str | None) -> list[dict]:
         return []
     return [{"segment": seg.get("segment", ""), "stocks": seg.get("stocks") or []}
             for seg in row.get("chain") or []]
+
+
+def _defensive_flow_block(ctx: dict) -> dict:
+    """Compact defensive-flow radar block for the LLM prompt."""
+    raw = ctx.get("defensive_flow") or {}
+    if not isinstance(raw, dict) or not raw:
+        return {}
+    return {
+        "level": raw.get("level"), "growth_gate": bool(raw.get("growth_gate")),
+        "flags": raw.get("flags") or [], "brief": raw.get("brief") or "",
+        "note": raw.get("note") or "", "dxy": raw.get("dxy") or {},
+        "anchors": list(raw.get("anchors") or [])[:8],
+        "growth_weak_n": raw.get("growth_weak_n"), "growth_total": raw.get("growth_total"),
+    }
 
 
 def _clean_global(gm: dict) -> dict:
@@ -1035,11 +1060,11 @@ RETRO_PROMPT = """你是复盘研究员（第1轮·并行角色之一）。只�
 严格按下面模板输出（纯文本要点，500~800字）：
 
 【一、上一期预测兑现情况】
-- 逐条对照 retro.evaluated：主线的 决策（加仓/观望/减仓）与次日实际涨跌是否一致；低吸板块 ETF 次日涨跌、是否跌破20日线；观察个股次日涨跌与相对指数超额
+- 逐条对照 retro.evaluated：主线的 决策（加仓/观望/减仓）与次日实际涨跌是否一致；低吸板块 ETF 次日/3日/5日/10日涨跌、是否跌破20日线；观察个股次日涨跌与相对指数超额
 - 点名兑现最典型的1条与偏差最大的1条，带具体数字
 
 【二、系统性偏差诊断】
-- 结合 retro.stats：加仓/观望/减仓哪类胜率高/低；低吸次日胜率与均值；个股相对指数超额；给出最可能的原因（如高估延续性、追高、忽视事件风险、低吸过早等）
+- 结合 retro.stats：加仓/观望/减仓哪类胜率高/低；低吸次日与 3/5/10 日胜率、均值与对沪深300超额（lowbuy_excess_*）；低吸按决策分组（lowbuy_by_decision）与按防御级别分组（lowbuy_by_defensive_level）的差异；个股相对指数超额；给出最可能的原因（如高估延续性、追高、忽视事件风险、低吸过早等）。波段低吸按 5~10 个交易日持有周期评估，不要只看次日。
 - 如果统计样本 n<4 或为空，直接写"样本不足，暂不形成统计结论"
 
 【三、今天的修正清单（可执行）】
@@ -1328,6 +1353,90 @@ def _with_rules(prompt: str) -> str:
     return "【通用规则】\n" + ANALYST_RULES + "\n" + prompt
 
 
+_CARD_DECISION_RE = re.compile(r"(决策\s*[:：]\s*)(加仓|观望|减仓)")
+_CARD_BIAS_LINE_RE = re.compile(
+    r"(?m)^\s*[-*•]?\s*\**(?:裁决|裁判|倾向)\**\s*[:：]\s*([^\n]+)$"
+)
+_CARD_META_BIAS_RE = re.compile(r"(?:裁决|倾向)\s*[:：]\s*([^｜|）)]+)")
+
+
+def enforce_bias_gate(body: str, ctx: dict | None = None) -> str:
+    """Cap 05/06 card decisions by the card's own stated 裁决/bias.
+
+    Why: the 电池 card said 均衡偏空 in its debate but still shipped 决策：加仓.
+    The arbitration table only catches boards named by the judge; this rule inspects
+    each card's own verdict line/heading so a bearish card can never keep 加仓.
+    06 低吸 cards are additionally not allowed to carry 减仓 (that belongs in 07).
+    """
+    if not body:
+        return body
+    lines = body.splitlines()
+    section = ""
+    cards: list[tuple[int, int, str]] = []
+    i, n = 0, len(lines)
+    while i < n:
+        sm = re.match(r"^##\s*(\d{1,2})", lines[i])
+        if sm:
+            section = sm.group(1)
+            i += 1
+            continue
+        if section in ("05", "06") and lines[i].lstrip().startswith("###"):
+            j = i + 1
+            while j < n:
+                if lines[j].lstrip().startswith("###") or re.match(r"^##\s*\d", lines[j]):
+                    break
+                j += 1
+            cards.append((i, j, section))
+            i = j
+            continue
+        i += 1
+
+    for start, end, sec in cards:
+        head = lines[start]
+        block = "\n".join(lines[start:end])
+        bias = ""
+        # Heading meta first (裁决/倾向), then the card's 裁决/裁判 line. Note: 状态 is
+        # market state (共振/分歧), not a bullish/bearish bias, so it is excluded.
+        meta_m = re.search(r"[（(](.*)[）)]\s*$", head)
+        meta = meta_m.group(1) if meta_m else head
+        for m in _CARD_META_BIAS_RE.finditer(meta):
+            b = _decision.norm_bias(m.group(1))
+            if b:
+                bias = b
+                break
+        if not bias:
+            for m in _CARD_BIAS_LINE_RE.finditer(block):
+                b = _decision.norm_bias(m.group(1))
+                if b:
+                    bias = b
+                    break
+        dm = _CARD_DECISION_RE.search(head)
+        if not dm:
+            continue
+        cur = dm.group(2)
+        if sec == "06" and cur == "减仓":
+            new, reason = "观望", "06低吸不得写减仓"
+        elif bias:
+            new, reason = _decision.enforce_bias_decision(bias, cur)
+            if new == cur:
+                continue
+            # 06 低吸 cards may only be 加仓/观望: a bearish bias caps at 观望, never 减仓.
+            if sec == "06" and new == "减仓":
+                new = "观望"
+                reason = f"裁决{bias}，06低吸不得加仓/减仓"
+            else:
+                reason = f"裁决{bias}，决策上限{new}"
+        else:
+            continue
+        reason_clean = reason.replace("（", "，").replace("）", "")
+        note = f"（{reason_clean}）"
+        head = _CARD_DECISION_RE.sub(lambda m: m.group(1) + new, head, count=1)
+        if reason_clean not in head:
+            head = _CARD_DECISION_RE.sub(lambda m: m.group(1) + new + note, head, count=1)
+        lines[start] = head
+    return "\n".join(lines) + ("\n" if body.endswith("\n") else "")
+
+
 def _decision_map(text: str) -> dict[str, str]:
     """Extract board -> decision (加仓/观望/减仓) from a judge verdict text.
 
@@ -1580,7 +1689,7 @@ def _slim_intraday_context(ctx: dict) -> dict:
         "indices", "market", "amount_change", "top_streaks", "zt_by_industry",
         "industries_top", "industries_bottom", "industries_main_in", "industries_main_out",
         "focus_concepts", "mainline_rank", "team_volume", "national_team",
-        "foreign_views", "market_regime", "lead_radar", "news", "major_events",
+        "foreign_views", "market_regime", "defensive_flow", "lead_radar", "news", "major_events",
         "morning_plan", "last_tape", "weekly_plan", "lowbuy_etfs", "portfolio",
         "portfolio_stats", "cache_hit", "errors",
     )
@@ -1855,6 +1964,7 @@ def call_llm(ctx: dict, cfg: dict, timeout: int = 180) -> str:
     # 1) align 05/06 capsules with the final arbitration decision table
     try:
         body = enforce_decision_consistency(body, ctx, final_verdict)
+        body = enforce_bias_gate(body, ctx)
     except Exception as exc:  # noqa: BLE001
         print(f"[llm] decision consistency failed: {exc}", flush=True)
     # 2) evening/postmarket must not issue tomorrow orders
@@ -1870,7 +1980,10 @@ def call_llm(ctx: dict, cfg: dict, timeout: int = 180) -> str:
         print(f"[llm] factcheck failed: {exc}", flush=True)
 
     # 3) hot regime / weekly plan / month rating gate on 06 加仓 (final safety net)
+    # Re-run table + bias gates after revision because the revised body can rewrite cards.
     try:
+        body = enforce_decision_consistency(body, ctx, final_verdict)
+        body = enforce_bias_gate(body, ctx)
         body = enforce_lowbuy_gate(body, ctx)
     except Exception as exc:  # noqa: BLE001
         print(f"[llm] lowbuy gate failed: {exc}", flush=True)
@@ -1888,6 +2001,8 @@ def call_llm(ctx: dict, cfg: dict, timeout: int = 180) -> str:
             except Exception:  # noqa: BLE001
                 lesson = ""
         final = enforce_review_only(final, ctx)
+        final = enforce_decision_consistency(final, ctx, final_verdict)
+        final = enforce_bias_gate(final, ctx)
         final = enforce_lowbuy_gate(final, ctx)
         if lesson:
             ctx["retro_lesson"] = {"date": ctx.get("board_date") or ctx.get("date"), "lesson": lesson}
@@ -1942,6 +2057,9 @@ def _factcheck_payload(ctx: dict) -> str:
         "weekly_plan": full.get("weekly_plan"),
         "team_volume": full.get("team_volume"),
         "market_regime": full.get("market_regime"),
+        "data_quality": full.get("data_quality"),
+        "watchlist": full.get("watchlist"),
+        "defensive_flow": full.get("defensive_flow"),
         "overseas_policy_shock": full.get("overseas_policy_shock"),
         "lead_radar": full.get("lead_radar"),
     }
@@ -2046,7 +2164,7 @@ def _finalize_headline(body: str, ctx: dict, cfg: dict, data: str, timeout: int)
     rest = text[m.end():] if m else text
     rest = re.sub(r"(?ms)^##\s*01[^\n]*\n.*?(?=^##\s*\d|\Z)", "", rest).strip()
     if not rest:
-        return _inject_regime(body, ctx) if reg_ctx(ctx) else body
+        return _inject_regime(body, ctx) if (reg_ctx(ctx) or ctx.get("defensive_flow")) else body
     try:
         retro = sanitize_context(ctx).get("retro") or {}
         retro_txt = json.dumps(retro, ensure_ascii=False, separators=(",", ":"))[:6000] if retro else "无"
@@ -2065,9 +2183,9 @@ def _finalize_headline(body: str, ctx: dict, cfg: dict, data: str, timeout: int)
     except Exception:  # noqa: BLE001
         call = ""
     if not call:
-        # Keep the writer's own 01 but still inject the system-computed regime badge so
-        # a hot-tape / washed-out warning never depends on the editor call succeeding.
-        return _inject_regime(body, ctx) if reg_ctx(ctx) else body
+        # Keep the writer's own 01 but still inject the system-computed regime/defense
+        # badges so warnings never depend on the editor call succeeding.
+        return _inject_regime(body, ctx) if (reg_ctx(ctx) or ctx.get("defensive_flow")) else body
     call = re.sub(r"^##\s*01[^\n]*\n", "", call).strip()
     call = re.sub(r"^#\s+.*\n?", "", call).strip()
     if call and not call.startswith("##"):
@@ -2097,35 +2215,122 @@ def reg_ctx(ctx: dict) -> dict:
 
 
 def _inject_regime(call: str, ctx: dict) -> str:
-    """Insert a deterministic 情绪阶段 line into 01 (first bullet under 盘面与情绪).
+    """Insert deterministic 情绪阶段 and 资金流向防御 lines into 01.
 
-    System-computed so it appears even when the editor call fails; guards against
+    System-computed so they appear even when the editor call fails; guards against
     chasing a hot tape (12-21 breadth 86% -> next day -3.4%; 12-24 +1.58% premium ->
-    12-25 66 limit-downs).
+    12-25 66 limit-downs) and against buying high-beta growth when money rotates to
+    defense (DXY strong + 央企红利/红利低波 volume up + growth below MA5).
     """
-    reg = reg_ctx(ctx)
-    if not reg.get("phase") or not call:
+    if not call:
         return call
-    gate = reg.get("lowbuy_gate") or ""
+    reg = reg_ctx(ctx)
     port = ctx.get("portfolio") or {}
     port_line = ""
     if port:
         hold_n = len(port.get("holdings") or [])
         pend_n = len(port.get("pending") or [])
         port_line = f"｜跟单组合：{hold_n}只持仓，{pend_n}笔挂单，现金{port.get('cash')}"
-    reg_line = (f"- **情绪阶段**：{reg.get('phase')}（上涨占比 {reg.get('up_ratio')}%，昨日涨停溢价 {reg.get('premium')}%，"
-                f"涨停/跌停 {reg.get('zt')}/{reg.get('dt')}）—— {gate}{port_line}")
-    if "情绪阶段" in call:
+    extra: list[str] = []
+    if reg.get("phase") and "情绪阶段" not in call:
+        gate = reg.get("lowbuy_gate") or ""
+        if reg.get("breadth_missing") or reg.get("up_ratio") is None:
+            breadth_txt = "上涨占比 缺失(按中性处理，非普跌)"
+        else:
+            breadth_txt = f"上涨占比 {reg.get('up_ratio')}%"
+        extra.append(
+            f"- **情绪阶段**：{reg.get('phase')}（{breadth_txt}，昨日涨停溢价 {reg.get('premium')}，"
+            f"涨停/跌停 {reg.get('zt')}/{reg.get('dt')}）—— {gate}{port_line}"
+        )
+    def_flow = ctx.get("defensive_flow") or {}
+    level = str(def_flow.get("level") or "")
+    if level in ("防御预警", "谨慎", "数据不足") and "资金流向防御" not in call:
+        flags = "、".join(def_flow.get("flags") or [])
+        brief = def_flow.get("brief") or ""
+        note = def_flow.get("note") or ""
+        if def_flow.get("growth_gate"):
+            note = "防御预警：高贝塔成长禁止新开仓/已持有降仓或收紧止损（仅作风向标，不推荐买入红利）"
+        elif not note:
+            note = "防御信号不足以构成降仓预警" if level == "谨慎" else "防御/美元数据缺失"
+        extra.append(f"- **资金流向防御**：{level}（{brief}{'；' + flags if flags else ''}）→ {note}")
+    if not extra:
         return call
+    insert = "\n".join(extra) + "\n"
     board_m = re.search(r"(?m)^\*\*盘面与情绪\*\*[^\n]*\n", call)
     if board_m:
         at = board_m.end()
-        return call[:at] + reg_line + "\n" + call[at:]
+        return call[:at] + insert + call[at:]
     head_m = re.search(r"(?m)^##\s*01[^\n]*\n", call)
     if head_m:
         at = head_m.end()
-        return call[:at] + reg_line + "\n" + call[at:]
+        return call[:at] + insert + call[at:]
     return call
+
+
+def _watchlist_block(ctx: dict) -> dict:
+    """Compact watchlist block for the LLM: holdings health + theme signals + alerts."""
+    wl = (ctx or {}).get("watchlist") or {}
+    if not isinstance(wl, dict) or not wl:
+        return {}
+    def slim_row(r: dict, keys: tuple[str, ...]) -> dict:
+        return {k: r.get(k) for k in keys if r.get(k) is not None}
+    out: dict = {
+        "source": wl.get("source") or "",
+        "alerts": (wl.get("alerts") or [])[:8],
+        "holdings": [slim_row(h, ("name", "code", "close", "pct", "pnl_pct", "ma5", "ma20",
+                                  "ret5", "main", "main5", "main20", "action", "level", "reasons"))
+                     for h in (wl.get("holdings") or [])],
+        "watch": [slim_row(w, ("name", "code", "close", "pct", "ma5", "ma20", "high20",
+                               "low20", "vol_ratio", "ret5", "main", "main5", "main20",
+                               "signal", "trigger", "stop", "note", "entry_type"))
+                  for w in (wl.get("watch") or [])],
+    }
+    return out
+
+
+def inject_watchlist(body: str, ctx: dict) -> str:
+    """Deterministically insert 持仓与观察体检 (holdings + watch themes + alerts).
+
+    The user's real holdings change daily and are re-read each run from
+    user_watchlist.json; this block is generated from data, never by the LLM.
+    """
+    wl = (ctx or {}).get("watchlist") or {}
+    if not body or not isinstance(wl, dict) or not wl:
+        return body
+    if "## 持仓与观察体检" in body:
+        return body
+    try:
+        import watchlist as _watchlist
+        section = _watchlist.format_section(wl)
+    except Exception:  # noqa: BLE001
+        return body
+    if not section:
+        return body
+    m = re.search(r"(?m)^##\s*07", body)
+    if m:
+        return body[:m.start()] + section + "\n" + body[m.start():]
+    return body.rstrip() + "\n\n" + section
+
+
+def inject_data_quality(body: str, ctx: dict) -> str:
+    """Insert a deterministic 数据质量 note when core inputs are missing.
+
+    Missing breadth/limit stats are an outage, not a market crash; this makes the gap
+    explicit and prevents the prose from treating blanks as 普跌/普涨.
+    """
+    dq = (ctx or {}).get("data_quality") or {}
+    if not body or not dq or not dq.get("missing"):
+        return body
+    if "## 数据质量" in body:
+        return body
+    note = (f"## 数据质量（{dq.get('level')}，完整度 {dq.get('score')}%）\n"
+            f"- 缺失：{'、'.join(dq.get('missing') or [])}\n"
+            "- 缺失项按中性处理，不当作普跌/普涨；相关判断以板块自身资金与价格为准\n")
+    m = re.search(r"^#\s+.*$", body, flags=re.M)
+    if m:
+        at = m.end()
+        return body[:at] + "\n\n" + note + body[at:].lstrip("\n")
+    return note + "\n" + body
 
 
 def _weekly_actions(body: str) -> dict[str, str]:
@@ -2218,6 +2423,7 @@ def enforce_lowbuy_gate(body: str, ctx: dict) -> str:
     if not body:
         return body
     reg = reg_ctx(ctx)
+    def_flow = ctx.get("defensive_flow") or {}
     weekly = _weekly_actions(body)
     ratings = _theme_ratings(body)
 
@@ -2231,10 +2437,19 @@ def enforce_lowbuy_gate(body: str, ctx: dict) -> str:
         return ""
 
     def downgrade_line(line: str) -> str:
-        if "决策" not in line or "加仓" not in line:
-            return line
         m = re.match(r"^(###\s*\**)([^（(\n*]+?)(\**\s*[（(].*)$", line)
         board = _plain_name(m.group(2)) if m else _plain_name(line[:24])
+        # Hard defensive gate: when money rotates to defense, high-beta growth
+        # cannot ship 加仓 in 06 regardless of LLM text.
+        if def_flow.get("growth_gate") and _decision.is_growth_board(board):
+            if "决策" in line and "加仓" in line:
+                new = re.sub(r"(决策\s*[:：]\s*)加仓", r"\1观望", line, count=1)
+                if "资金流向防御" not in new:
+                    new = new.replace("决策：观望", "决策：观望（资金流向防御，禁止加仓）", 1)
+                return new
+            return line
+        if "决策" not in line or "加仓" not in line:
+            return line
         reason = ""
         if reg.get("hot"):
             reason = "情绪高位，等确认"
@@ -2257,10 +2472,20 @@ def enforce_lowbuy_gate(body: str, ctx: dict) -> str:
     lines = body.splitlines()
     out = []
     in06 = False
+    in05 = False
     for line in lines:
         if re.match(r"^##\s*\d+", line):
             in06 = bool(re.match(r"^##\s*06", line))
-        if in06 and line.lstrip().startswith("###"):
+            in05 = bool(re.match(r"^##\s*05", line))
+        if in05 and line.lstrip().startswith("###"):
+            # Defensive gate also applies to 05 mainline cards.
+            m = re.match(r"^(###\s*\**)([^（(\n*]+?)(\**\s*[（(].*)$", line)
+            board = _plain_name(m.group(2)) if m else _plain_name(line[:24])
+            if def_flow.get("growth_gate") and _decision.is_growth_board(board) and "决策" in line and "加仓" in line:
+                line = re.sub(r"(决策\s*[:：]\s*)加仓", r"\1观望", line, count=1)
+                line = line.replace("决策：观望", "决策：观望（资金流向防御，禁止加仓）", 1)
+            out.append(line)
+        elif in06 and line.lstrip().startswith("###"):
             out.append(downgrade_line(line))
         else:
             out.append(line)
@@ -2345,6 +2570,12 @@ def _template_intraday(ctx: dict) -> str:
     if nt.get("hot"):
         hot_txt = "；".join(f"{r.get('name')} 量比{r.get('vol_ratio')}x" for r in nt["hot"][:2])
         lines.append(f"- 国家队代理：{nt.get('action')}（{hot_txt}，代理指标非持仓披露）")
+    def_flow = ctx.get("defensive_flow") or {}
+    if str(def_flow.get("level") or "") in ("防御预警", "谨慎", "数据不足"):
+        note = def_flow.get("note") or ""
+        if def_flow.get("growth_gate"):
+            note = "防御预警：高贝塔成长禁止新开仓/已持有降仓或收紧止损"
+        lines.append(f"- 资金流向防御：{def_flow.get('level')}（{def_flow.get('brief') or ''}）→ {note}")
     lines += ["", "**接下来盯**：下一小时看领涨板块能否放量延续，以及计划里的失效位。", ""]
     # Show the persistent paper portfolio summary in the flash as well.
     port = ctx.get("portfolio") or {}
@@ -2380,6 +2611,11 @@ def template_report(ctx: dict) -> str:
         parts.append(f"涨停 {m.get('zt')} / 跌停 {m.get('dt')}，最高 {m.get('height')} 板")
     if parts:
         lines += ["## 市场宽度", "；".join(parts), ""]
+    dq = ctx.get("data_quality") or {}
+    if dq and dq.get("missing"):
+        lines += [f"## 数据质量（{dq.get('level')}，完整度 {dq.get('score')}%）",
+                  "- 缺失：" + "、".join(dq.get("missing") or []) +
+                  "（缺失项按中性处理，不当作普跌/普涨；相关判断以板块自身资金与价格为准）", ""]
 
     gm = ctx.get("global_markets") or {}
     if gm.get("futures") or gm.get("indices") or gm.get("bonds"):
@@ -2397,6 +2633,18 @@ def template_report(ctx: dict) -> str:
             if rows:
                 seg = "；".join(f"{r['name']} {r['price']:g}（{r['pct']:+.2f}%）" for r in rows)
                 lines.append(f"- {label}：{seg}")
+        fx = gm.get("fx") or {}
+        fx_bits = []
+        dxy = fx.get("dxy") or {}
+        cnh = fx.get("usdcnh") or {}
+        if dxy.get("price") is not None:
+            tag = "(ECB代理)" if "proxy" in str(dxy.get("source") or "") else ""
+            fx_bits.append(f"美元指数{tag} {dxy['price']}（{(dxy.get('pct') or 0):+.2f}%）")
+        if cnh.get("price") is not None:
+            tag = "(代理)" if "proxy" in str(cnh.get("source") or "") else ""
+            fx_bits.append(f"美元/人民币{tag} {cnh['price']}（{(cnh.get('pct') or 0):+.2f}%）")
+        if fx_bits:
+            lines.append("- 汇率：" + "；".join(fx_bits))
         if gm.get("unavailable"):
             parts = []
             for u in gm["unavailable"]:
@@ -2409,6 +2657,24 @@ def template_report(ctx: dict) -> str:
             lines.append("- 未覆盖：" + "；".join(parts))
         lines.append("")
 
+    def_flow = ctx.get("defensive_flow") or {}
+    if def_flow:
+        level = str(def_flow.get("level") or "")
+        if level in ("防御预警", "谨慎", "数据不足"):
+            flags = "、".join(def_flow.get("flags") or [])
+            note = def_flow.get("note") or ""
+            if def_flow.get("growth_gate"):
+                note = "防御预警：成长科技禁止新开仓，已持有降仓或收紧止损；仅作风向标，不推荐买入红利"
+            lines += ["## 资金流向防御（美元/央企红利/成长强弱）",
+                      f"- 资金流向防御：{level}（{def_flow.get('brief') or ''}{'；' + flags if flags else ''}）→ {note}"]
+            dx = def_flow.get("dxy") or {}
+            if dx.get("dxy") is not None:
+                lines.append(f"- 美元指数：{dx.get('dxy')}（日变动 {dx.get('dxy_pct')}%，5日 {dx.get('dxy_ret5')}%；{dx.get('dxy_source') or ''}）")
+            if dx.get("usdcnh") is not None:
+                lines.append(f"- 美元/人民币：{dx.get('usdcnh')}（日变动 {dx.get('usdcnh_pct')}%）")
+            for a in (def_flow.get("anchors") or [])[:6]:
+                lines.append(f"- {a.get('class')}（{a.get('name')} {a.get('code')}）：涨跌 {(a.get('pct') or 0):+.2f}%｜5日 {(a.get('ret5') or 0):+.2f}%｜量比 {a.get('vol_ratio')}")
+            lines.append("")
     nt = ctx.get("national_team") or {}
     if nt:
         lines += ["## 国家队每日代理（非持仓披露）", f"- 国家队代理：{nt.get('action')}；{nt.get('brief')}（代理指标，非持仓披露）"]

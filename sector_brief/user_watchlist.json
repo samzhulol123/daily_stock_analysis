@@ -1,0 +1,152 @@
+{
+ "holdings": [
+  {
+   "name": "皇台酒业",
+   "code": "sz000995",
+   "board": "白酒",
+   "group": "消费",
+   "cost": 14.321,
+   "shares": 200,
+   "stop": 13.03
+  },
+  {
+   "name": "迎驾贡酒",
+   "code": "sh603198",
+   "board": "白酒",
+   "group": "消费",
+   "cost": 44.001,
+   "shares": 100,
+   "stop": 40.06
+  },
+  {
+   "name": "水井坊",
+   "code": "sh600779",
+   "board": "白酒",
+   "group": "消费",
+   "cost": 24.87,
+   "shares": 200,
+   "stop": 22.63
+  },
+  {
+   "name": "先导基电",
+   "code": "sh600641",
+   "board": "半导体设备",
+   "group": "大科技",
+   "cost": 31.904,
+   "shares": 100,
+   "stop": 29.03
+  },
+  {
+   "name": "东方锆业",
+   "code": "sz002167",
+   "board": "小金属",
+   "group": "大科技",
+   "cost": 11.531,
+   "shares": 600,
+   "stop": 10.49
+  },
+  {
+   "name": "工业富联",
+   "code": "sh601138",
+   "board": "消费电子",
+   "group": "大科技",
+   "cost": 35.373,
+   "shares": 200,
+   "stop": 32.19
+  },
+  {
+   "name": "东山精密",
+   "code": "sz002384",
+   "board": "消费电子",
+   "group": "大科技",
+   "cost": 72.356,
+   "shares": 200,
+   "stop": 65.84
+  },
+  {
+   "name": "科创半导体设备ETF",
+   "code": "sh588710",
+   "board": "半导体设备",
+   "group": "大科技",
+   "cost": 0.89,
+   "shares": 24000,
+   "stop": 0.81
+  },
+  {
+   "name": "襄阳轴承",
+   "code": "sz000678",
+   "board": "人形机器人",
+   "group": "机器人",
+   "cost": 14.896,
+   "shares": 300,
+   "stop": 13.56
+  },
+  {
+   "name": "克来机电",
+   "code": "sh603960",
+   "board": "人形机器人",
+   "group": "机器人",
+   "cost": 16.938,
+   "shares": 400,
+   "stop": 15.41
+  },
+  {
+   "name": "福莱新材",
+   "code": "sh605488",
+   "board": "人形机器人",
+   "group": "机器人",
+   "cost": 47.39,
+   "shares": 200,
+   "stop": 43.12
+  },
+  {
+   "name": "机器人ETF易方达",
+   "code": "sz159530",
+   "board": "人形机器人",
+   "group": "机器人",
+   "cost": 1.402,
+   "shares": 11600,
+   "stop": 1.276
+  },
+  {
+   "name": "埃斯顿",
+   "code": "sz002747",
+   "board": "人形机器人",
+   "group": "机器人",
+   "cost": 26.449,
+   "shares": 600,
+   "stop": 24.07
+  },
+  {
+   "name": "机器人ETF广发",
+   "code": "sz159770",
+   "board": "人形机器人",
+   "group": "机器人",
+   "cost": 0.857,
+   "shares": 26500,
+   "stop": 0.78
+  }
+ ],
+ "watch": [
+  {
+   "name": "光模块",
+   "board": "共封装光模块(CPO）",
+   "code": "sh515880"
+  },
+  {
+   "name": "半导体",
+   "board": "半导体产业",
+   "code": "sh512480"
+  },
+  {
+   "name": "人形机器人",
+   "board": "人形机器人",
+   "code": "sh562500"
+  },
+  {
+   "name": "电池",
+   "board": "电池",
+   "code": "sz159755"
+  }
+ ]
+}
