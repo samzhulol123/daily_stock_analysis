@@ -6,6 +6,7 @@ News: Sina 7x24, Wallstreetcn live, CLS telegraph (signed).
 """
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import json
 import re
@@ -965,7 +966,7 @@ def fetch_economic_calendar(days_ahead: int = 2) -> dict:
 # Used as the anchor for 06 低吸布局: entry/stops are written on the ETF price, not on the
 # board index (which retail cannot trade).
 BOARD_ETF = [
-    (("半导体设备", "半导体材料", "半导体"), "sh588710", "科创半导体设备ETF华泰柏瑞"),
+    (("半导体设备", "半导体材料", "半导体"), "sh512480", "半导体ETF国联安"),
     (("半导体", "芯片", "存储", "HBM", "存储器"), "sh512480", "半导体ETF国联安"),
     (("通信设备", "光模块", "CPO", "算力"), "sh515880", "通信ETF国泰"),
     (("消费电子",), "sz159732", "消费电子ETF华夏"),
@@ -1033,6 +1034,74 @@ def _tencent_kline_bars(code: str, days: int = 60) -> list[dict]:
 def _etf_kline(code: str, days: int = 60) -> list[dict]:
     """Daily bars for an ETF from Tencent (qfq, falling back to raw)."""
     return _tencent_kline_bars(code, days)
+
+
+def fetch_etf_quotes(codes: list[str]) -> dict[str, dict]:
+    """Live daily OHLC quotes for portfolio ETFs (Tencent qt, kline fallback).
+
+    Returns {code: {date, open, high, low, close, pct}}; used by the paper
+    portfolio to trigger conditional orders and mark positions to market.
+    """
+    wanted = []
+    for c in codes or []:
+        code = str(c or "").strip().lower()
+        if not code:
+            continue
+        if not code.startswith(("sh", "sz", "bj")):
+            code = ("sh" if code.startswith("6") else "sz") + code
+        if code not in wanted:
+            wanted.append(code)
+    out: dict[str, dict] = {}
+    if not wanted:
+        return out
+    try:
+        raw = http("https://qt.gtimg.cn/q=" + ",".join(wanted), timeout=15).decode("gbk", "replace")
+        for chunk in raw.split(";"):
+            m = re.search(r'v_(\w+)="([^"]*)"', chunk)
+            if not m or not m.group(2):
+                continue
+            code = m.group(1).lower()
+            p = m.group(2).split("~")
+            if code not in wanted or len(p) < 35:
+                continue
+            try:
+                close = float(p[3])
+                prev = float(p[4])
+                open_ = float(p[5]) if p[5] not in ("", "0") else close
+                high = float(p[33]) if len(p) > 33 and p[33] not in ("", "0") else close
+                low = float(p[34]) if len(p) > 34 and p[34] not in ("", "0") else close
+                stamp = p[30] if len(p) > 30 else ""
+            except (TypeError, ValueError):
+                continue
+            date = ""
+            if len(stamp) >= 8:
+                date = f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}"
+            out[code] = {
+                "name": p[1] if len(p) > 1 else code,
+                "date": date, "open": round(open_, 3), "high": round(high, 3),
+                "low": round(low, 3), "close": round(close, 3),
+                "pct": round((close / prev - 1) * 100, 2) if prev else None,
+            }
+    except Exception as exc:  # noqa: BLE001
+        print(f"[etf-quotes] qt failed: {exc}", flush=True)
+    for code in wanted:
+        if code in out:
+            continue
+        try:
+            bars = _etf_kline(code, days=3)
+            if not bars:
+                continue
+            last = bars[-1]
+            prev_close = bars[-2]["close"] if len(bars) >= 2 else last["close"]
+            out[code] = {
+                "name": code, "date": last["date"], "open": round(last["open"], 3),
+                "high": round(last["high"], 3), "low": round(last["low"], 3),
+                "close": round(last["close"], 3),
+                "pct": round((last["close"] / prev_close - 1) * 100, 2) if prev_close else None,
+            }
+        except Exception:  # noqa: BLE001
+            continue
+    return out
 
 
 def _etf_indicators(rows: list[dict]) -> dict:
@@ -1664,6 +1733,72 @@ def fetch_margin_balance() -> dict:
     return out
 
 
+def build_national_team(team_volume: dict, global_markets: dict) -> dict:
+    """Daily proxy for the national-team / broad-index ETF activity.
+
+    This is not a shareholder disclosure: it combines broad-index ETF volume spikes
+    with share creation/redemption, index money flow and margin leverage so the brief
+    can say what the state-team proxy did today. Missing share data is never filled in.
+    """
+    gm = global_markets or {}
+    tv = team_volume or {}
+    shares = gm.get("etf_shares") or {}
+    share_rows = shares.get("rows") or []
+    share_by_code = {str(r.get("code") or "").zfill(6): r for r in share_rows}
+    rows = []
+    for code, info in tv.items():
+        pure = str(code or "")[-6:]
+        sh = share_by_code.get(pure) or {}
+        rows.append({
+            "code": code,
+            "name": info.get("name") or sh.get("name") or code,
+            "date": info.get("date"),
+            "pct": info.get("pct"),
+            "vol_ratio": info.get("vol_ratio"),
+            "volume_yi": info.get("volume_yi"),
+            "shares_change_yi": sh.get("change_yi"),
+        })
+    hot = [r for r in rows if (r.get("vol_ratio") or 0) >= 1.5]
+    up_hot = [r for r in hot if (r.get("pct") or 0) >= 0]
+    down_hot = [r for r in hot if (r.get("pct") or 0) < 0]
+    share_total = shares.get("total_change_yi")
+    index_flow = gm.get("index_flow") or []
+    margin = gm.get("margin") or {}
+    if hot and up_hot and not down_hot:
+        action = "托底/护盘"
+    elif hot and down_hot and not up_hot:
+        action = "放量下跌（护盘出货或砸盘）"
+    elif hot:
+        action = "多空分化放量"
+    elif share_total is not None and share_total > 0:
+        action = "份额小幅净申购"
+    elif share_total is not None and share_total < 0:
+        action = "份额净赎回"
+    else:
+        action = "缩量无动作"
+    evidence = []
+    for r in hot:
+        evidence.append(f"{r['name']} 量比{r['vol_ratio']}x、涨跌{r['pct']:+.2f}%")
+    if share_total is not None:
+        evidence.append(f"宽基ETF份额净变化 {share_total:+.1f} 亿份")
+    if index_flow:
+        main_sum = sum(float(x.get("main_yi") or 0) for x in index_flow)
+        evidence.append(f"三大指数主力合计 {main_sum:+.1f} 亿")
+    if margin.get("change_yi") is not None:
+        evidence.append(f"融资余额环比 {margin.get('change_yi'):+.1f} 亿")
+    return {
+        "action": action,
+        "brief": "；".join(evidence) if evidence else "宽基ETF无明显放量/份额变化",
+        "rows": rows,
+        "hot": hot,
+        "shares_total_change_yi": share_total,
+        "index_flow": index_flow,
+        "margin": margin,
+        "is_proxy": True,
+        "note": "代理指标，非汇金/证金持仓披露",
+    }
+
+
 def fetch_global_markets() -> dict:
     """Overnight cross-asset snapshot: oil, metals, US futures/indices, HSI, and bond yields."""
     result: dict = {"futures": [], "indices": [], "bonds": {}, "fx": {}, "errors": [], "unavailable": GLOBAL_UNAVAILABLE}
@@ -1809,11 +1944,12 @@ def _news_key(text: str) -> str:
     return hashlib.md5(norm.encode("utf-8")).hexdigest()
 
 
-def fetch_sina(limit: int = 800) -> list[dict]:
+def fetch_sina(limit: int = 800, pages: int = 30) -> list[dict]:
     items = []
     # 7x24 feed has ~50 items/page, ~35 pages/day on busy days. 30 pages (~1500 items)
     # covers a full weekend + Monday morning so weekend news is not lost.
-    for page in range(1, 31):
+    pages = max(1, int(pages or 30))
+    for page in range(1, pages + 1):
         q = urllib.parse.urlencode({
             "page": str(page), "page_size": "50", "zhibo_id": "152",
             "tag_id": "0", "type": "0", "dire": "f", "dpc": "1",
@@ -1835,15 +1971,17 @@ def fetch_sina(limit: int = 800) -> list[dict]:
                 "important": important,
                 "hot": int(row.get("top_value") or 0),
             })
-        time.sleep(0.3)
+        if page < pages:
+            time.sleep(0.15 if pages <= 6 else 0.3)
     return items[:limit]
 
 
-def fetch_wallstreetcn(limit: int = 400) -> list[dict]:
+def fetch_wallstreetcn(limit: int = 400, pages: int = 4) -> list[dict]:
     items = []
+    pages = max(1, int(pages or 4))
     for channel in ("a-stock-channel", "global-channel"):
         cursor = ""
-        for _page in range(4):
+        for _page in range(pages):
             q = urllib.parse.urlencode({"channel": channel, "client": "pc", "limit": "100"})
             if cursor:
                 q += "&cursor=" + str(cursor)
@@ -1879,8 +2017,9 @@ def _cls_sign(params: dict) -> str:
     return hashlib.md5(hashlib.sha1(query.encode()).hexdigest().encode()).hexdigest()
 
 
-def fetch_cls(limit: int = 50) -> list[dict]:
-    params = {"appName": "CailianpressWeb", "os": "web", "sv": "7.7.5", "rn": "50"}
+def fetch_cls(limit: int = 80) -> list[dict]:
+    rn = str(max(20, min(int(limit or 80), 100)))
+    params = {"appName": "CailianpressWeb", "os": "web", "sv": "7.7.5", "rn": rn}
     params["sign"] = _cls_sign(params)
     data = get_json("https://www.cls.cn/v1/roll/get_roll_list?" + urllib.parse.urlencode(params),
                     {"Referer": "https://www.cls.cn/telegraph"})
@@ -1948,15 +2087,37 @@ def fetch_gov_policy(limit: int = 30) -> list[dict]:
     return items
 
 
-def fetch_news(since: datetime | None = None, policy_since: datetime | None = None) -> dict:
-    """Return deduped news list within time window and per-source error notes."""
+def fetch_news(since: datetime | None = None, policy_since: datetime | None = None,
+               fast: bool = False) -> dict:
+    """Return deduped news list within time window and per-source error notes.
+
+    Deep sessions (premarket/midday/evening) pull a wide window so unpriced policy
+    and rumor items are not missed. Intraday `fast=True` only needs the last few
+    hours, so each source is truncated and the four sources run in parallel.
+    """
     out, errors = [], []
-    for name, fn in (("sina", fetch_sina), ("wallstreetcn", fetch_wallstreetcn),
-                     ("cls", fetch_cls), ("gov", fetch_gov_policy)):
-        try:
-            out.extend(fn())
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"{name}: {exc}")
+    if fast:
+        jobs = {
+            "sina": lambda: fetch_sina(limit=250, pages=4),
+            "wallstreetcn": lambda: fetch_wallstreetcn(limit=120, pages=1),
+            "cls": lambda: fetch_cls(limit=50),
+            "gov": lambda: fetch_gov_policy(limit=20),
+        }
+    else:
+        jobs = {
+            "sina": lambda: fetch_sina(limit=1500, pages=30),
+            "wallstreetcn": lambda: fetch_wallstreetcn(limit=400, pages=4),
+            "cls": lambda: fetch_cls(limit=80),
+            "gov": lambda: fetch_gov_policy(limit=40),
+        }
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+        futs = {ex.submit(fn): name for name, fn in jobs.items()}
+        for fut in concurrent.futures.as_completed(futs):
+            name = futs[fut]
+            try:
+                out.extend(fut.result() or [])
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{name}: {exc}")
     if policy_since:
         # State Council RSS keeps older items; only keep policies inside the recent window.
         out = [it for it in out

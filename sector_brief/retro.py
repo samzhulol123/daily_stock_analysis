@@ -218,13 +218,18 @@ def save_prediction(data_dir: Path, title_date: str, session: str, board_date: s
     _save(data_dir, PREDICTIONS_FILE, preds[-MAX_RECORDS:])
 
 
-def _kline_pct(code: str, eval_date: str) -> dict | None:
-    """Return the eval_date bar pct/close/low/high for an ETF or stock via Tencent kline."""
+def _kline_pct(code: str, eval_date: str, horizon: int = 1) -> dict | None:
+    """Return the eval_date bar pct/close/low/high for an ETF or stock via Tencent kline.
+
+    `horizon` > 1 measures the cumulative move from the bar before the base date to
+    `horizon` bars later, so swing low-buy calls are judged on their holding period,
+    not just the next day.
+    """
     pref = _norm_code(code)
     if not pref:
         return None
     try:
-        bars = sources._etf_kline(pref, days=60)
+        bars = sources._etf_kline(pref, days=80)
     except Exception:  # noqa: BLE001
         return None
     if len(bars) < 2:
@@ -233,12 +238,16 @@ def _kline_pct(code: str, eval_date: str) -> dict | None:
         if str(bars[i].get("date")) == eval_date:
             prev = bars[i - 1]["close"]
             cur = bars[i]
-            return {
+            out = {
                 "pct": round((cur["close"] / prev - 1) * 100, 2) if prev else None,
                 "close": round(cur["close"], 3),
                 "low": round(cur.get("low", cur["close"]), 3),
                 "high": round(cur.get("high", cur["close"]), 3),
             }
+            if horizon > 1 and i + horizon - 1 < len(bars):
+                later = bars[i + horizon - 1]
+                out[f"pct_{horizon}d"] = round((later["close"] / prev - 1) * 100, 2) if prev else None
+            return out
     return None
 
 
@@ -289,10 +298,14 @@ def evaluate_pending(data_dir: Path, snapshot_date: str, today: dict, history: l
         for lb in pred.get("lowbuy") or []:
             row = board_map.get(lb.get("board"))
             etf_px = _kline_pct(lb.get("etf"), eval_date) if lb.get("etf") else None
+            etf_5 = _kline_pct(lb.get("etf"), eval_date, 5) if lb.get("etf") else None
+            etf_10 = _kline_pct(lb.get("etf"), eval_date, 10) if lb.get("etf") else None
             lb_out.append({
                 "board": lb.get("board"), "etf": lb.get("etf"),
                 "board_pct": round(float(row.get("pct")), 2) if row and row.get("pct") is not None else None,
                 "etf_pct": etf_px.get("pct") if etf_px else None,
+                "etf_pct_5d": etf_5.get("pct_5d") if etf_5 else None,
+                "etf_pct_10d": etf_10.get("pct_10d") if etf_10 else None,
                 "etf_close": etf_px.get("close") if etf_px else None,
                 "below_ma20": (etf_px["close"] < lb.get("ma20")) if etf_px and lb.get("ma20") else None,
             })
@@ -337,6 +350,32 @@ def evaluate_pending(data_dir: Path, snapshot_date: str, today: dict, history: l
     return new_records
 
 
+def refresh_holding_windows(log: list[dict]) -> list[dict]:
+    """Fill 5d/10d low-buy ETF returns once enough bars exist.
+
+    Low-buy plans carry a 5~10 trading-day holding period (policy 1~4 weeks), so a
+    single next-day verdict is too short. This refreshes old records from klines and
+    leaves missing windows blank until the data is available.
+    """
+    changed = False
+    for rec in log[-80:]:
+        eval_date = str(rec.get("eval_date") or "")
+        if not eval_date:
+            continue
+        for lb in rec.get("lowbuy") or []:
+            etf = lb.get("etf")
+            if not etf:
+                continue
+            for key, horizon in (("etf_pct_5d", 5), ("etf_pct_10d", 10)):
+                if lb.get(key) is not None:
+                    continue
+                px = _kline_pct(etf, eval_date, horizon)
+                if px and px.get(f"pct_{horizon}d") is not None:
+                    lb[key] = px.get(f"pct_{horizon}d")
+                    changed = True
+    return log if changed else log
+
+
 def _bucket_decision(decision: str) -> str:
     d = str(decision or "")
     if "减仓" in d:
@@ -351,7 +390,7 @@ def _bucket_decision(decision: str) -> str:
 def compute_stats(log: list[dict], window: int = 24) -> dict:
     recent = log[-window:]
     dec: dict[str, dict] = {}
-    lb_pcts, st_pcts, rels = [], [], []
+    lb_pcts, st_pcts, rels, lb_5d, lb_10d = [], [], [], [], []
     for rec in recent:
         bench = rec.get("benchmark") or {}
         b = bench.get("创业板指")
@@ -376,6 +415,10 @@ def compute_stats(log: list[dict], window: int = 24) -> dict:
             pct = lb.get("etf_pct") if lb.get("etf_pct") is not None else lb.get("board_pct")
             if pct is not None:
                 lb_pcts.append(pct)
+            if lb.get("etf_pct_5d") is not None:
+                lb_5d.append(float(lb["etf_pct_5d"]))
+            if lb.get("etf_pct_10d") is not None:
+                lb_10d.append(float(lb["etf_pct_10d"]))
         for s in rec.get("stocks") or []:
             pct = s.get("pct")
             if pct is not None:
@@ -404,6 +447,8 @@ def compute_stats(log: list[dict], window: int = 24) -> dict:
         "recent_records": len(recent),
         "mainline_by_decision": dec_out,
         "lowbuy_next_day": agg(lb_pcts),
+        "lowbuy_5d": agg(lb_5d),
+        "lowbuy_10d": agg(lb_10d),
         "lowbuy_loss_rate": round(sum(1 for x in lb_pcts if x < 0) / len(lb_pcts) * 100, 1) if lb_pcts else None,
         "stock_pick_next_day": agg(st_pcts),
         "stock_excess_vs_index": agg(rels),
@@ -462,6 +507,9 @@ def build_retro(data_dir: Path, snapshot_date: str, today: dict, history: list[d
     """Evaluate pending predictions and return the compact context block for the LLM."""
     new_records = evaluate_pending(data_dir, snapshot_date, today, history, evaluate=evaluate)
     log = _load(data_dir, RETRO_LOG_FILE, [])
+    if log:
+        log = refresh_holding_windows(log)
+        _save(data_dir, RETRO_LOG_FILE, log[-MAX_RECORDS:])
     notes = load_notes(data_dir)
     # Keep the 3 most recent eval dates so the analyst sees concrete hits/misses.
     by_date: dict[str, list[dict]] = {}
@@ -471,9 +519,15 @@ def build_retro(data_dir: Path, snapshot_date: str, today: dict, history: list[d
     evaluated = []
     for d in reversed(recent_dates):
         evaluated.extend(by_date[d])
+    try:
+        import portfolio as _pf
+        pstats = _pf.stats()
+    except Exception:  # noqa: BLE001
+        pstats = {}
     out = {
         "evaluated": evaluated[-6:],
         "stats": compute_stats(log),
+        "portfolio_stats": pstats,
         "lessons": [{"date": n.get("date"), "lesson": n.get("lesson")} for n in notes[-2:]],
         "new_evaluations": len(new_records),
     }

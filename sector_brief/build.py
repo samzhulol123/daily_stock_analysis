@@ -1,6 +1,7 @@
 """Build one sector brief: fetch data, diff with history, optionally ask the LLM, render Markdown."""
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import re
 from datetime import datetime, timedelta
@@ -8,6 +9,7 @@ from pathlib import Path
 
 import config
 import llm
+import portfolio
 import retro
 import sources
 import tech
@@ -27,6 +29,8 @@ NEWS_STATE = DATA / "news_state.json"
 PREV_BRIEF = DATA / "last_brief.json"
 WEEKLY_PLAN = DATA / "weekly_plan.json"
 TREND_STATE = DATA / "trend_state.json"
+SESSION_CACHE = DATA / "session_cache.json"
+TAPE_SNAP = DATA / "tape_snap.json"
 
 # Broad/index-style concepts that pollute top/bottom concept lists.
 JUNK_CONCEPT_KEYS = (
@@ -416,7 +420,63 @@ def lead_signal_radar(news: list[dict], industries: list[dict], concepts: list[d
             "priced_in": priced, "rumored": bool(rumor),
         })
     out.sort(key=lambda x: (-x["score"], x["time"] or ""))
-    return out[:10]
+    return out[:16]
+
+
+_FOREIGN_INSTITUTIONS = (
+    "高盛", "摩根士丹利", "摩根大通", "大摩", "小摩", "瑞银", "花旗", "美银", "美国银行",
+    "杰富瑞", "巴克莱", "野村", "汇丰", "麦格理", "里昂", "德意志银行", "法兴", "贝莱德",
+)
+_FOREIGN_DIRECTION = (
+    ("看多", ("看多", "看涨", "买入", "增持", "超配", "上调", "推荐", "唱多", "乐观")),
+    ("看空", ("看空", "看跌", "卖出", "减持", "低配", "下调", "唱空", "谨慎")),
+)
+
+
+def foreign_views(news: list[dict], industries: list[dict], concepts: list[dict]) -> list[dict]:
+    """Extract Goldman Sachs / foreign-bank views from the news stream.
+
+    These are opinions, not facts. We keep the institution, the direction, the
+    affected boards, and whether the A-share board has already priced the view.
+    """
+    rows = (industries or []) + (concepts or [])
+    out = []
+    seen = set()
+    for it in news or []:
+        text = str(it.get("text") or "").strip()
+        if not text:
+            continue
+        inst = next((x for x in _FOREIGN_INSTITUTIONS if x in text), "")
+        if not inst:
+            continue
+        direction = ""
+        for label, kws in _FOREIGN_DIRECTION:
+            if any(k in text for k in kws):
+                direction = label
+                break
+        if not direction:
+            continue
+        key = (inst, text[:36])
+        if key in seen:
+            continue
+        seen.add(key)
+        hits = [r for r in rows if r.get("name") and r["name"] in text]
+        hits = sorted({b["name"]: b for b in hits}.values(), key=lambda r: -(r.get("pct") or 0))[:4]
+        priced = any(
+            ((b.get("pct") or 0) >= 3 or (b.get("pct5") or 0) >= 8 or (b.get("main") or 0) >= 10)
+            for b in hits
+        )
+        out.append({
+            "institution": inst,
+            "direction": direction,
+            "time": it.get("time"),
+            "source": it.get("source"),
+            "text": text[:200],
+            "boards": [b["name"] for b in hits],
+            "priced_in": priced,
+        })
+    out.sort(key=lambda x: x.get("time") or "", reverse=True)
+    return out[:12]
 
 
 def overseas_policy_shock(news: list[dict], industries: list[dict], concepts: list[dict]) -> dict:
@@ -647,6 +707,150 @@ def _extract_section(body: str, names: tuple[str, ...]) -> str:
         if line.strip():
             buf.append(line.strip().lstrip("-* ").strip())
     return " ".join(buf)[:600]
+
+
+def resolve_session(options: dict, brief_time: datetime) -> tuple[str, str, str, str]:
+    """Return (session, title_suffix, slot, slot_cn) from forced option or clock."""
+    forced = (options.get("session") or "").strip().lower() or None
+    minute = brief_time.hour * 60 + brief_time.minute
+    if forced in ("midday", "premarket") and minute >= 14 * 60 + 45:
+        print(f"[build] forced {forced} at {brief_time.strftime('%H:%M')} -> evening (after close)", flush=True)
+        forced = "evening"
+    if forced in ("premarket", "midday", "postmarket", "evening", "intraday"):
+        session = forced
+    elif minute < 9 * 60 + 30:
+        session = "premarket"
+    elif 11 * 60 + 30 <= minute < 13 * 60:
+        session = "midday"
+    elif minute >= 15 * 60:
+        session = "evening"
+    elif minute >= 14 * 60 + 45:
+        session = "evening"
+    else:
+        session = "intraday"
+    slot = str(options.get("slot") or "").strip().lower()
+    title_suffix = {"premarket": "盘前", "midday": "午盘", "postmarket": "收盘",
+                    "evening": "晚间", "intraday": "盘中"}.get(session, "盘前")
+    slot_cn = ""
+    if session == "intraday":
+        slot_cn = brief_time.strftime("%H:%M")
+        title_suffix = f"盘中{slot_cn}"
+    return session, title_suffix, slot, slot_cn
+
+
+def _run_jobs(jobs: dict) -> dict:
+    """Run named callables concurrently; exceptions are returned as values."""
+    out: dict = {}
+    if not jobs:
+        return out
+    workers = min(8, max(1, len(jobs)))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+        futs = {ex.submit(fn): name for name, fn in jobs.items()}
+        for fut in concurrent.futures.as_completed(futs):
+            name = futs[fut]
+            try:
+                out[name] = fut.result()
+            except Exception as exc:  # noqa: BLE001
+                out[name] = exc
+    return out
+
+
+def load_session_cache(day: str) -> dict:
+    """Load today's reusable analysis cache (plans, week/month trend, stocks)."""
+    if not SESSION_CACHE.exists():
+        return {}
+    try:
+        data = json.loads(SESSION_CACHE.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+    if not isinstance(data, dict) or str(data.get("date") or "") != day:
+        return {}
+    return data
+
+
+def save_session_cache(day: str, session: str, payload: dict) -> None:
+    """Persist reusable fields so later intraday flashes do not recompute them."""
+    prev = load_session_cache(day)
+    plans = dict(prev.get("plans") or {})
+    plan = payload.pop("plan", None)
+    if isinstance(plan, dict) and plan:
+        plans[session] = plan
+    merged = {**prev, **payload, "date": day, "session": session, "plans": plans,
+              "saved_at": now_cst().isoformat()}
+    DATA.mkdir(parents=True, exist_ok=True)
+    SESSION_CACHE.write_text(json.dumps(merged, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def extract_plan(body: str, session: str) -> dict:
+    """Distil the executable plan that later flashes must check against."""
+    return {
+        "session": session,
+        "call": _extract_section(body, ("一句话结论",)),
+        "forecast": _extract_section(body, ("今日推演",)),
+        "actions": (_extract_section(body, ("下午操作",))
+                    or _extract_section(body, ("操作清单", "今日操作"))),
+        "mainline": _extract_section(body, ("主线博弈",)),
+        "lowbuy": _extract_section(body, ("低吸布局",)),
+        "holdings": _extract_section(body, ("理想持仓",)),
+        "watch": _extract_section(body, ("全局风险",)),
+    }
+
+
+def pick_baseline_plan(cache: dict, slot: str) -> dict:
+    """Afternoon flashes check the midday plan; morning flashes check premarket."""
+    plans = cache.get("plans") or {}
+    afternoon = slot in ("intraday3", "intraday4")
+    if afternoon and plans.get("midday"):
+        row = dict(plans["midday"])
+        row["baseline"] = "午盘下午计划"
+        return row
+    if plans.get("premarket"):
+        row = dict(plans["premarket"])
+        row["baseline"] = "盘前计划"
+        return row
+    if plans.get("midday"):
+        row = dict(plans["midday"])
+        row["baseline"] = "午盘下午计划"
+        return row
+    return {}
+
+
+def load_tape_snap(day: str) -> dict:
+    if not TAPE_SNAP.exists():
+        return {}
+    try:
+        data = json.loads(TAPE_SNAP.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+    if not isinstance(data, dict) or str(data.get("date") or "") != day:
+        return {}
+    return data
+
+
+def make_tape_snap(day: str, session: str, slot: str, indices: list[dict],
+                   industries: list[dict], market: dict) -> dict:
+    ranked = sorted(industries or [], key=lambda r: -(r.get("pct") or 0))
+    def slim(rows: list[dict]) -> list[dict]:
+        return [{"name": r.get("name"), "pct": r.get("pct"), "main": r.get("main")} for r in rows]
+    return {
+        "date": day,
+        "session": session,
+        "slot": slot,
+        "time": now_cst().strftime("%H:%M"),
+        "indices": [{"name": i.get("name"), "pct": i.get("pct"), "amount": i.get("amount")}
+                    for i in (indices or [])],
+        "up": (market or {}).get("up"),
+        "down": (market or {}).get("down"),
+        "zt": (market or {}).get("zt"),
+        "dt": (market or {}).get("dt"),
+        "top": slim(ranked[:6]),
+        "bottom": slim(ranked[-4:][::-1] if ranked else []),
+    }
+
+
+def save_tape_snap(snap: dict) -> None:
+    DATA.mkdir(parents=True, exist_ok=True)
+    TAPE_SNAP.write_text(json.dumps(snap, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 def _extract_scenario(body: str) -> str:
@@ -933,20 +1137,82 @@ def is_trading_day(day: datetime) -> bool:
 def build(options: dict | None = None) -> dict:
     options = options or {}
     cfg = config.load()
-    day = now_cst().strftime("%Y-%m-%d")
+    brief_time = now_cst()
+    day = brief_time.strftime("%Y-%m-%d")
     errors = []
+    session, title_suffix, slot, slot_cn = resolve_session(options, brief_time)
+    cache = load_session_cache(day)
+    last_tape = load_tape_snap(day)
+    reuse = session == "intraday" and bool(
+        cache.get("plans") or cache.get("week_trend") or cache.get("long_trend")
+    )
+    if session == "intraday":
+        print(f"[build] intraday reuse={'yes' if reuse else 'no'} cache_session={cache.get('session') or '-'}", flush=True)
 
-    industries, concepts, indices, market, news = [], [], [], {}, {"items": [], "errors": []}
-    try:
-        industries = sources.fetch_industries()
-    except Exception as exc:  # noqa: BLE001
-        errors.append(f"industries: {exc}")
-    try:
-        concepts = sources.fetch_concepts()
-    except Exception as exc:  # noqa: BLE001
-        errors.append(f"concepts: {exc}")
+    # Weekend-aware window: Friday evening -> Monday morning is ~60h; on Mondays (and
+    # after holidays) widen the cut-off so weekend news is not dropped.
+    # Deep sessions pull more news; intraday only needs the last few hours.
+    now_c = brief_time
+    hours = int(cfg["news_hours"])
+    if session == "intraday":
+        hours = 4
+    elif session == "premarket":
+        hours = max(hours, 72)
+    elif session == "midday":
+        hours = max(hours, 36)
+    elif session in ("evening", "postmarket"):
+        hours = max(hours, 48)
+    if now_c.weekday() == 0 and session != "intraday":
+        hours = max(hours, 72)
+    elif now_c.weekday() == 6 and session != "intraday":
+        hours = max(hours, 48)
+    since = now_c - timedelta(hours=hours)
+    policy_since = now_cst() - timedelta(days=cfg.get("policy_max_age_days", 21))
+    last_run = None
+    if NEWS_STATE.exists():
+        try:
+            last_run = datetime.fromisoformat(json.loads(NEWS_STATE.read_text(encoding="utf-8"))["last_run"])
+        except Exception:  # noqa: BLE001
+            last_run = None
+    fetch_since = min(since, last_run) if last_run else since
+    if session == "intraday":
+        fetch_since = since
+
+    jobs: dict = {
+        "industries": sources.fetch_industries,
+        "concepts": sources.fetch_concepts,
+        "indices": sources.fetch_indices,
+        "market": sources.fetch_breadth_and_limits,
+    }
+    if not options.get("no_global"):
+        jobs["team"] = sources.fetch_team_volume
+        # Overnight US/HK does not change during the A-share session; flashes reuse cache.
+        if session != "intraday":
+            jobs["global"] = sources.fetch_global_markets
+    if not options.get("no_news"):
+        jobs["news"] = lambda: sources.fetch_news(
+            since=fetch_since, policy_since=policy_since, fast=(session == "intraday"))
+    if session != "intraday":
+        jobs["style"] = lambda: sources.fetch_index_pct_history(6)
+
+    fetched = _run_jobs(jobs)
+    industries = fetched.get("industries") if isinstance(fetched.get("industries"), list) else []
+    concepts = fetched.get("concepts") if isinstance(fetched.get("concepts"), list) else []
+    indices = fetched.get("indices") if isinstance(fetched.get("indices"), list) else []
+    market = fetched.get("market") if isinstance(fetched.get("market"), dict) else {}
+    news = fetched.get("news") if isinstance(fetched.get("news"), dict) else {"items": [], "errors": []}
+    for key, label in (("industries", "industries"), ("concepts", "concepts"),
+                       ("indices", "indices"), ("market", "market"), ("news", "news"),
+                       ("global", "global"), ("team", "team volume"), ("style", "style")):
+        val = fetched.get(key)
+        if isinstance(val, Exception):
+            errors.append(f"{label}: {val}")
+    if market.get("errors"):
+        errors.extend(market.get("errors") or [])
+    if news.get("errors"):
+        errors.extend(news.get("errors") or [])
+
     if not industries or not concepts:
-        # fallback to Eastmoney board lists
         try:
             if not industries:
                 industries = sources._em_board("2")
@@ -958,75 +1224,21 @@ def build(options: dict | None = None) -> dict:
         except Exception as exc:  # noqa: BLE001
             errors.append(f"eastmoney concepts: {exc}")
 
-    try:
-        indices = sources.fetch_indices()
-    except Exception as exc:  # noqa: BLE001
-        errors.append(f"indices: {exc}")
-    try:
-        market = sources.fetch_breadth_and_limits()
-        errors.extend(market.get("errors") or [])
-    except Exception as exc:  # noqa: BLE001
-        errors.append(f"market: {exc}")
     global_markets = {}
-    if not options.get("no_global"):
-        try:
-            global_markets = sources.fetch_global_markets()
-            errors.extend(global_markets.get("errors") or [])
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"global: {exc}")
+    if session == "intraday":
+        global_markets = dict(cache.get("global_markets") or {})
+    elif isinstance(fetched.get("global"), dict):
+        global_markets = fetched.get("global") or {}
+        errors.extend(global_markets.get("errors") or [])
 
-    # National-team proxy: broad index ETF volume spikes (放量) before/while boards move.
-    team_volume: dict = {}
-    if not options.get("no_global"):
-        try:
-            team_volume = sources.fetch_team_volume()
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"team volume: {exc}")
+    team_volume: dict = fetched.get("team") if isinstance(fetched.get("team"), dict) else {}
+    if reuse and not team_volume and cache.get("team_volume"):
+        team_volume = cache.get("team_volume") or {}
 
-    # 09 趋势主线: 7 long-term themes scored on 60/120-day ETF structure + theme board flow.
-    long_trend: list[dict] = []
-    if not options.get("no_global"):
-        try:
-            long_trend = sources.fetch_long_trend(industries + concepts)
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"long trend: {exc}")
-
-    # 09 多周期：月线定方向、周线定买点（weekly/monthly bars, not just daily noise).
-    week_trend: dict = {}
-    if not options.get("no_global"):
-        try:
-            week_trend = sources.week_month_trend(industries + concepts)
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"week trend: {exc}")
-
-    # Weekend-aware window: Friday evening -> Monday morning is ~60h; on Mondays (and
-    # after holidays) widen the cut-off so weekend news is not dropped.
-    now_c = now_cst()
-    hours = int(cfg["news_hours"])
-    if now_c.weekday() == 0:          # Monday
-        hours = max(hours, 72)
-    elif now_c.weekday() == 6:        # Sunday (evening run)
-        hours = max(hours, 48)
-    since = now_c - timedelta(hours=hours)
-    policy_since = now_cst() - timedelta(days=cfg.get("policy_max_age_days", 21))
-    # Reuse archived news so a missed run or repeated fetch still sees each item once.
-    last_run = None
-    if NEWS_STATE.exists():
-        try:
-            last_run = datetime.fromisoformat(json.loads(NEWS_STATE.read_text(encoding="utf-8"))["last_run"])
-        except Exception:  # noqa: BLE001
-            last_run = None
-    fetch_since = min(since, last_run) if last_run else since
     if not options.get("no_news"):
-        try:
-            news = sources.fetch_news(since=fetch_since, policy_since=policy_since)
-            errors.extend(news.get("errors") or [])
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"news: {exc}")
         archive_news(news.get("items") or [], since)
     archived = load_archived_news(since)
     merged = dedupe_news((news.get("items") or []) + archived)
-    # Drop stale policy items (older than the policy window) so the model only sees fresh ones.
     merged = [it for it in merged
               if not (it.get("source") == "中国政府网" and sources._is_older(it.get("time", ""), policy_since))]
     tagged = tag_news(merged)
@@ -1044,39 +1256,61 @@ def build(options: dict | None = None) -> dict:
     regionals = regional_boards(concepts)
     commodities = commodity_boards(industries, [r for r in concepts if not is_junk_board(r["name"])])
     mainline_rank = mainline_board_rows(industries, [r for r in concepts if not is_junk_board(r["name"])])
+    clean_concepts = [r for r in concepts if not is_junk_board(r["name"])]
+    national_team = sources.build_national_team(team_volume, global_markets)
+    views = foreign_views(tagged, industries, clean_concepts)
 
-    # Technical layer: MA / Bollinger / drawdown / volume ratio for tech + consumer boards.
-    technicals = {}
-    if not options.get("no_tech"):
-        try:
-            technicals = tech.attach_technicals(industries, [r for r in concepts if not is_junk_board(r["name"])],
-                                                focus=focus, consumers=consumers, commodities=commodities, limit=56)
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"tech: {exc}")
+    long_trend: list[dict] = []
+    week_trend: dict = {}
+    technicals: dict = {}
+    slow_jobs: dict = {}
+    if session == "intraday":
+        # Flash path never recomputes weekly/monthly/long-trend; reuse morning cache.
+        long_trend = list(cache.get("long_trend") or [])
+        week_trend = dict(cache.get("week_trend") or {})
+        technicals = dict(cache.get("technicals") or {})
+    else:
+        if not options.get("no_global"):
+            slow_jobs["long"] = lambda: sources.fetch_long_trend(industries + concepts)
+            slow_jobs["week"] = lambda: sources.week_month_trend(industries + concepts)
+        if not options.get("no_tech"):
+            slow_jobs["tech"] = lambda: tech.attach_technicals(
+                industries, clean_concepts, focus=focus, consumers=consumers,
+                commodities=commodities, limit=56)
+        slow = _run_jobs(slow_jobs)
+        if isinstance(slow.get("long"), list):
+            long_trend = slow["long"]
+        elif isinstance(slow.get("long"), Exception):
+            errors.append(f"long trend: {slow['long']}")
+        if isinstance(slow.get("week"), dict):
+            week_trend = slow["week"]
+        elif isinstance(slow.get("week"), Exception):
+            errors.append(f"week trend: {slow['week']}")
+        if isinstance(slow.get("tech"), dict):
+            technicals = slow["tech"]
+        elif isinstance(slow.get("tech"), Exception):
+            errors.append(f"tech: {slow['tech']}")
 
     history = load_history()
-    clean_concepts = [r for r in concepts if not is_junk_board(r["name"])]
 
-    # Historical pct used for style leadership (big cap vs small cap vs dividend).
     style_hist = {}
-    try:
-        style_hist = sources.fetch_index_pct_history(6)
-    except Exception:  # noqa: BLE001
-        pass
-    indices_style = {}
-    today_pct = {i["name"]: i.get("pct") for i in indices}
-    for name, pcts in style_hist.items():
-        if pcts:
-            # Use today's quote from the main index table; the Sina series only supplies 5-day trend.
-            indices_style[name] = {
-                "pct_today": today_pct.get(name),
-                "pct_5d": round(sum(pcts[-5:]), 2) if len(pcts) >= 5 else round(sum(pcts), 2),
-                "recent_daily_pct": pcts[-5:],
-            }
+    if session == "intraday":
+        indices_style = dict(cache.get("indices_style") or {})
+    else:
+        if isinstance(fetched.get("style"), dict):
+            style_hist = fetched.get("style") or {}
+        indices_style = {}
+        today_pct = {i["name"]: i.get("pct") for i in indices}
+        for name, pcts in style_hist.items():
+            if pcts:
+                indices_style[name] = {
+                    "pct_today": today_pct.get(name),
+                    "pct_5d": round(sum(pcts[-5:]), 2) if len(pcts) >= 5 else round(sum(pcts), 2),
+                    "recent_daily_pct": pcts[-5:],
+                }
 
     # The email opens at 08:00 the next morning. Board data always reflects the last closed
     # session, so derive that date from the data instead of assuming it is "today".
-    brief_time = now_cst()
     board_date = derive_board_date(indices, market.get("date"), history)
     # Key snapshots by the data date (last closed session), not the run date: the 08:45
     # premarket run still holds yesterday's close and must diff against the day before.
@@ -1114,123 +1348,119 @@ def build(options: dict | None = None) -> dict:
         }
 
     # Representative ETF anchors for low-buy boards (tradable price levels for 06).
+    # Intraday flashes reuse the morning candidate pools; live board quotes still refresh.
     lowbuy_etfs: dict[str, dict] = {}
-    try:
-        def _lb_artifact(r: dict) -> bool:
-            t = r.get("turnover") or 0
-            return (r.get("main20") or 0) > 0 and t > 0 and (r.get("main20") or 0) / t > 1.5
-
-        def _lb_confirmed(r: dict) -> bool:
-            up, total = r.get("up") or 0, r.get("total") or 0
-            return (r.get("pct") or 0) >= 0 or (total > 0 and up / total >= 0.5)
-
-        prelim_lb = [r for r in industries + focus + consumers
-                     if (r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6
-                     and not _lb_artifact(r)
-                     and not single_leader_warning(industries + clean_concepts, r.get("name") or "")]
-        prelim_lb.sort(key=lambda r: -(r.get("main20") or 0))
-        board_names = []
-        for r in prelim_lb[:8]:
-            nm = r.get("name")
-            if nm and nm not in board_names:
-                board_names.append(nm)
-        lowbuy_etfs = sources.fetch_lowbuy_etfs(board_names)
-    except Exception as exc:  # noqa: BLE001
-        errors.append(f"lowbuy_etfs: {exc}")
-
-    # Constituents for low-buy candidates (observation names only, shown in 08).
     lowbuy_stocks: dict[str, list[dict]] = {}
-    try:
-        prelim = [r for r in industries + focus + consumers
-                  if (r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6
-                  and not _lb_artifact(r)
-                  and not single_leader_warning(industries + clean_concepts, r.get("name") or "")]
-        prelim.sort(key=lambda r: -(r.get("main20") or 0))
-        seen_lb = set()
-        for r in prelim[:8]:
-            nm = r.get("name")
-            if not nm or nm in seen_lb:
-                continue
-            seen_lb.add(nm)
-            cons = tech.fetch_board_constituents(nm, limit=10)
-            if cons:
-                lowbuy_stocks[nm] = cons
-    except Exception as exc:  # noqa: BLE001
-        errors.append(f"constituents: {exc}")
-
-    # Mainline boards (for 05 主线博弈 stock picks): top movers by price and main money.
     mainline_stocks: dict[str, list[dict]] = {}
-    try:
-        # Prefer the eligible 大科技子分支 from mainline_rank, then other tech movers.
-        eligible_names = [r["name"] for r in mainline_rank if r.get("eligible")]
-        scored = []
-        for r in industries + clean_concepts:
-            nm = r.get("name") or ""
-            if nm in eligible_names:
-                scored.append((1000 + (r.get("pct") or 0) * 2 + (r.get("main") or 0) / 5, r))
-        for r in industries + [x for x in clean_concepts if any(k in x["name"] for k in ("软件", "AI", "传媒", "游戏", "存储", "半导体", "光模块", "通信设备", "算力", "元件", "消费电子", "机器人", "电池", "光伏", "汽车零部件"))][:120]:
-            pct = r.get("pct") or 0
-            main = r.get("main") or 0
-            if pct > 1.2 or main > 8:
-                scored.append((pct * 2 + main / 5, r))
-        scored.sort(key=lambda kv: -kv[0])
-        seen_ml: set[str] = set()
-        for _, r in scored[:4]:
-            nm = r.get("name")
-            if not nm or nm in seen_ml:
-                continue
-            seen_ml.add(nm)
-            cons = tech.fetch_board_constituents(nm, limit=12)
-            if cons:
-                mainline_stocks[nm] = cons
-    except Exception as exc:  # noqa: BLE001
-        errors.append(f"mainline stocks: {exc}")
-
-    # Update lowbuy_stocks preliminary screen to include "资金反转" boards (today main >= 10亿)
-    # but only after price/breadth confirmation (5-day inflow > 0, or up-ratio >= 50%, or
-    # today pct >= 0) — a single-day inflow with falling price is 对倒/脉冲, not a reversal.
-    try:
-        def _confirmed_reversal(r: dict) -> bool:
-            m5 = r.get("main5") or 0
-            pct = r.get("pct") or 0
-            up, total = r.get("up") or 0, r.get("total") or 0
-            return m5 > 0 or pct >= 0 or (total > 0 and up / total >= 0.5)
-
-        def _artifact(r: dict) -> bool:
-            t = r.get("turnover") or 0
-            return (r.get("main20") or 0) > 0 and t > 0 and (r.get("main20") or 0) / t > 1.5
-
-        prelim2 = [r for r in industries + focus + consumers
-                   if (((r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6)
-                       or ((r.get("main") or 0) >= 10 and (r.get("pct5") or 0) <= 12 and _confirmed_reversal(r)))
-                   and not _artifact(r)
-                   and not single_leader_warning(industries + clean_concepts, r.get("name") or "")]
-        prelim2.sort(key=lambda r: -((r.get("main20") or 0) + (r.get("main") or 0) * 2))
-        seen_lb2 = set(lowbuy_stocks.keys())
-        for r in prelim2[:8]:
-            nm = r.get("name")
-            if not nm or nm in seen_lb2:
-                continue
-            seen_lb2.add(nm)
-            cons = tech.fetch_board_constituents(nm, limit=10)
-            if cons:
-                lowbuy_stocks[nm] = cons
-    except Exception as exc:  # noqa: BLE001
-        errors.append(f"lowbuy constituents: {exc}")
-
-    # Technical snapshot for candidate stocks (bounded count).
     stock_techs: dict[str, dict] = {}
-    try:
-        codes = []
-        for rows in list(mainline_stocks.values()) + list(lowbuy_stocks.values()):
-            for s in rows[:8]:
-                c = str(s.get("code") or "")
-                if c and c not in codes:
-                    codes.append(c)
-        if codes:
-            stock_techs = sources.fetch_stock_technicals(codes[:30])
-    except Exception as exc:  # noqa: BLE001
-        errors.append(f"stock tech: {exc}")
+    if session == "intraday":
+        lowbuy_etfs = dict(cache.get("lowbuy_etfs") or {})
+        lowbuy_stocks = dict(cache.get("lowbuy_stocks") or {})
+        mainline_stocks = dict(cache.get("mainline_stocks") or {})
+        stock_techs = dict(cache.get("stock_techs") or {})
+    else:
+        try:
+            def _lb_artifact(r: dict) -> bool:
+                t = r.get("turnover") or 0
+                return (r.get("main20") or 0) > 0 and t > 0 and (r.get("main20") or 0) / t > 1.5
+
+            prelim_lb = [r for r in industries + focus + consumers
+                         if (r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6
+                         and not _lb_artifact(r)
+                         and not single_leader_warning(industries + clean_concepts, r.get("name") or "")]
+            prelim_lb.sort(key=lambda r: -(r.get("main20") or 0))
+            board_names = []
+            for r in prelim_lb[:8]:
+                nm = r.get("name")
+                if nm and nm not in board_names:
+                    board_names.append(nm)
+            lowbuy_etfs = sources.fetch_lowbuy_etfs(board_names)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"lowbuy_etfs: {exc}")
+
+        try:
+            prelim = [r for r in industries + focus + consumers
+                      if (r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6
+                      and not _lb_artifact(r)
+                      and not single_leader_warning(industries + clean_concepts, r.get("name") or "")]
+            prelim.sort(key=lambda r: -(r.get("main20") or 0))
+            seen_lb = set()
+            for r in prelim[:8]:
+                nm = r.get("name")
+                if not nm or nm in seen_lb:
+                    continue
+                seen_lb.add(nm)
+                cons = tech.fetch_board_constituents(nm, limit=10)
+                if cons:
+                    lowbuy_stocks[nm] = cons
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"constituents: {exc}")
+
+        try:
+            eligible_names = [r["name"] for r in mainline_rank if r.get("eligible")]
+            scored = []
+            for r in industries + clean_concepts:
+                nm = r.get("name") or ""
+                if nm in eligible_names:
+                    scored.append((1000 + (r.get("pct") or 0) * 2 + (r.get("main") or 0) / 5, r))
+            for r in industries + [x for x in clean_concepts if any(k in x["name"] for k in ("软件", "AI", "传媒", "游戏", "存储", "半导体", "光模块", "通信设备", "算力", "元件", "消费电子", "机器人", "电池", "光伏", "汽车零部件"))][:120]:
+                pct = r.get("pct") or 0
+                main = r.get("main") or 0
+                if pct > 1.2 or main > 8:
+                    scored.append((pct * 2 + main / 5, r))
+            scored.sort(key=lambda kv: -kv[0])
+            seen_ml: set[str] = set()
+            for _, r in scored[:4]:
+                nm = r.get("name")
+                if not nm or nm in seen_ml:
+                    continue
+                seen_ml.add(nm)
+                cons = tech.fetch_board_constituents(nm, limit=12)
+                if cons:
+                    mainline_stocks[nm] = cons
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"mainline stocks: {exc}")
+
+        try:
+            def _confirmed_reversal(r: dict) -> bool:
+                m5 = r.get("main5") or 0
+                pct = r.get("pct") or 0
+                up, total = r.get("up") or 0, r.get("total") or 0
+                return m5 > 0 or pct >= 0 or (total > 0 and up / total >= 0.5)
+
+            def _artifact(r: dict) -> bool:
+                t = r.get("turnover") or 0
+                return (r.get("main20") or 0) > 0 and t > 0 and (r.get("main20") or 0) / t > 1.5
+
+            prelim2 = [r for r in industries + focus + consumers
+                       if (((r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6)
+                           or ((r.get("main") or 0) >= 10 and (r.get("pct5") or 0) <= 12 and _confirmed_reversal(r)))
+                       and not _artifact(r)
+                       and not single_leader_warning(industries + clean_concepts, r.get("name") or "")]
+            prelim2.sort(key=lambda r: -((r.get("main20") or 0) + (r.get("main") or 0) * 2))
+            seen_lb2 = set(lowbuy_stocks.keys())
+            for r in prelim2[:8]:
+                nm = r.get("name")
+                if not nm or nm in seen_lb2:
+                    continue
+                seen_lb2.add(nm)
+                cons = tech.fetch_board_constituents(nm, limit=10)
+                if cons:
+                    lowbuy_stocks[nm] = cons
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"lowbuy constituents: {exc}")
+
+        try:
+            codes = []
+            for rows in list(mainline_stocks.values()) + list(lowbuy_stocks.values()):
+                for s in rows[:8]:
+                    c = str(s.get("code") or "")
+                    if c and c not in codes:
+                        codes.append(c)
+            if codes:
+                stock_techs = sources.fetch_stock_technicals(codes[:30])
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"stock tech: {exc}")
 
     # Money-flow signals: sustained accumulation vs one-day spike, and price/money divergence.
     def classify_flow(r: dict) -> str:
@@ -1280,38 +1510,46 @@ def build(options: dict | None = None) -> dict:
         "artifacts": flow_artifacts[:8],
     }
 
-    # Session: premarket (before 09:30), midday (11:30-13:00), evening (after close).
-    # Override via options["session"] so a cron slot can force the intended slot (cron can run late).
-    forced = (options.get("session") or "").strip().lower() or None
-    minute = brief_time.hour * 60 + brief_time.minute
-    # Sessions: premarket / intraday (hourly flash) / midday / evening.
-    # A late midday/premarket after 14:45 is upgraded to evening (review only).
-    if forced in ("midday", "premarket") and minute >= 14 * 60 + 45:
-        print(f"[build] forced {forced} at {brief_time.strftime('%H:%M')} -> evening (after close)", flush=True)
-        forced = "evening"
-    if forced in ("premarket", "midday", "postmarket", "evening", "intraday"):
-        session = forced
-    elif minute < 9 * 60 + 30:
-        session = "premarket"
-    elif 11 * 60 + 30 <= minute < 13 * 60:
-        session = "midday"
-    elif minute >= 15 * 60:
-        session = "evening"
-    elif minute >= 14 * 60 + 45:
-        # Between 14:45 and 15:00: no more hourly flash (the day is basically done);
-        # treat an auto run as the evening review instead of a stale 14:50 flash.
-        session = "evening"
-    else:
-        session = "intraday"
-    slot = str(options.get("slot") or "").strip().lower()
     title_date = brief_time.strftime("%Y-%m-%d")
-    title_suffix = {"premarket": "盘前", "midday": "午盘", "postmarket": "收盘",
-                    "evening": "晚间", "intraday": "盘中"}.get(session, "盘前")
-    # Hourly intraday flash label: 盘中 10:15 / 11:15 / 13:15 / 14:15
-    slot_cn = ""
-    if session == "intraday":
-        slot_cn = brief_time.strftime("%H:%M")
-        title_suffix = f"盘中{slot_cn}"
+    regime = market_regime(market, indices)
+
+    # Persistent model-follow paper portfolio: carry holdings, execute pending
+    # conditional orders, valuate, and (premarket/midday only) place at most one
+    # new buy order. The ledger is deterministic; the LLM may only explain it.
+    port_state: dict = {}
+    port_stats: dict = {}
+    port_section_text = ""
+    try:
+        port_state = portfolio.load_state()
+        action_date = title_date if session == "premarket" else snapshot_date
+        portfolio.prune_actions(port_state, action_date)
+        follow_codes = [h.get("code") for h in port_state.get("holdings", [])] + \
+                       [o.get("code") for o in port_state.get("pending", [])]
+        quotes = sources.fetch_etf_quotes(follow_codes) if follow_codes else {}
+        if session != "premarket":
+            portfolio.execute_for_session(port_state, quotes, session, snapshot_date, title_date, regime)
+        portfolio.valuate(port_state, quotes, date=snapshot_date or title_date)
+        if session in ("premarket", "midday"):
+            portfolio.generate_orders(port_state, {
+                "lowbuy_etfs": {k: {**v, "lb_type": "回踩承接"} for k, v in lowbuy_etfs.items()},
+                "market_regime": regime,
+                "mainline_rank": mainline_rank,
+                "lead_radar": lead_signal_radar(tagged, industries, clean_concepts),
+            }, session, title_date)
+            # refresh quotes for any newly added conditional code
+            new_codes = [o.get("code") for o in port_state.get("pending", []) if o.get("side") == "buy"]
+            if new_codes:
+                quotes.update({k: v for k, v in sources.fetch_etf_quotes(new_codes).items() if k not in quotes})
+            portfolio.valuate(port_state, quotes, date=snapshot_date or title_date)
+        hs300 = next((i.get("pct") for i in indices if i.get("name") == "沪深300"), None)
+        if session in ("premarket", "midday", "evening", "postmarket"):
+            portfolio.record_benchmark(port_state, hs300, snapshot_date)
+        portfolio.snapshot_history(port_state, session, snapshot_date, hs300)
+        portfolio.save_state(port_state)
+        port_stats = portfolio.stats()
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"portfolio: {exc}")
+
     # Half-day turnover: midday and any intraday flash must not be compared to a full day.
     if amount_change and session in ("midday", "intraday"):
         amount_change["half_day"] = True
@@ -1362,6 +1600,8 @@ def build(options: dict | None = None) -> dict:
         "stock_techs": stock_techs,
         "global_markets": global_markets,
         "team_volume": team_volume,
+        "national_team": national_team,
+        "foreign_views": views,
         "long_trend": long_trend,
         "week_trend": week_trend,
         "prev_trend": load_prev_trend(snapshot_date),
@@ -1373,10 +1613,17 @@ def build(options: dict | None = None) -> dict:
             for r in (mainline_rank + commodities + consumers)
         ) if w],
         "prev_brief": load_prev_brief(title_date, session, board_date=snapshot_date),
-        "weekly_plan": load_weekly_plan(snapshot_date),
+        "weekly_plan": load_weekly_plan(snapshot_date) or (cache.get("weekly_plan") or {}),
+        "portfolio": portfolio.summary_for_llm(port_state) if port_state else {},
+        "portfolio_stats": port_stats,
+        "portfolio_actions": portfolio.action_lines(port_state, session) if port_state else [],
         "retro": retro_ctx,
         "errors": errors,
         "history_days": len(history),
+        "morning_plan": pick_baseline_plan(cache, slot) if session == "intraday" else {},
+        "last_tape": last_tape if session == "intraday" else {},
+        "cache_hit": bool(reuse),
+        "news_hours": hours,
     }
 
     mode = options.get("mode") or "auto"
@@ -1404,7 +1651,24 @@ def build(options: dict | None = None) -> dict:
     body = re.sub(r"\*\*(利好|利空)\*\*", r"__SENT_\1__", body)
     body = llm.limit_bold(body, max_bold=40)
     body = body.replace("__SENT_利好__", "**利好**").replace("__SENT_利空__", "**利空**")
+    # Deterministic portfolio continuation: replace 07 and align 01 actions with the
+    # ledger so the reader can follow the same account across sessions.
+    if session != "intraday" and port_state:
+        body = portfolio.apply_to_report(body, port_state, session, snapshot_date)
     report = body + "\n"
+    tape = make_tape_snap(day, session, slot, indices, industries, market)
+    try:
+        save_tape_snap(tape)
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"tape snap: {exc}")
+    # Persist and update the continuous paper portfolio after the session report.
+    if session != "intraday" and port_state:
+        try:
+            portfolio.snapshot_history(port_state, session, snapshot_date,
+                                       next((i.get("pct") for i in indices if i.get("name") == "沪深300"), None))
+            portfolio.save_state(port_state)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"portfolio save: {exc}")
     if session != "intraday":
         save_prev_brief(title_date, body, session, board_date=snapshot_date)
         # First brief of the ISO week saves the 10 周度布局 so later days inherit the plan.
@@ -1412,6 +1676,27 @@ def build(options: dict | None = None) -> dict:
             save_weekly_plan(snapshot_date, body)
         except Exception as exc:  # noqa: BLE001
             errors.append(f"weekly plan: {exc}")
+        try:
+            save_session_cache(day, session, {
+                "plan": extract_plan(body, session),
+                "long_trend": long_trend,
+                "week_trend": week_trend,
+                "weekly_plan": load_weekly_plan(snapshot_date),
+                "technicals": technicals,
+                "global_markets": global_markets,
+                "team_volume": team_volume,
+                "national_team": national_team,
+                "foreign_views": views,
+                "portfolio": portfolio.summary_for_llm(port_state) if port_state else {},
+                "portfolio_stats": port_stats,
+                "indices_style": indices_style,
+                "lowbuy_etfs": lowbuy_etfs,
+                "lowbuy_stocks": lowbuy_stocks,
+                "mainline_stocks": mainline_stocks,
+                "stock_techs": stock_techs,
+            })
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"session cache: {exc}")
         # Archive structured calls so the next closed session can score them against reality.
         if llm_used:
             try:

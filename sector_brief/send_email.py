@@ -260,6 +260,8 @@ class Brief:
     @classmethod
     def parse(cls, markdown: str, date: str = "", board_date: str = "", session_cn: str = "盘前") -> "Brief":
         title = "A股盘前简报" if session_cn in ("盘前", "") else f"A股{session_cn}简报"
+        if session_cn.startswith("盘中"):
+            title = "A股盘中快报"
         b = cls(date, board_date, title=title, session_cn=session_cn)
         current: list[str] | None = None
         # Intraday flash has no "## NN" sections: split by bold sub-headers into a single
@@ -305,10 +307,18 @@ def _hero(b: Brief, reading_min: int) -> str:
     date_cn = b.date
     is_flash = "盘中" in (b.session_cn or "")
     board_tag = f"{html.escape(b.board_date or '—')} 实时" if is_flash else f"{html.escape(b.board_date or '—')} 收盘"
-    tags = f'<span style="display:inline-block;margin:0 6px 4px 0;padding:2px 9px;border-radius:999px;background:#1e293b;border:1px solid #334155;color:#cbd5e1;font-size:11.5px">盘面：{board_tag}</span>' \
-           f'<span style="display:inline-block;margin:0 6px 4px 0;padding:2px 9px;border-radius:999px;background:#1e293b;border:1px solid #334155;color:#cbd5e1;font-size:11.5px">消息：近 24 小时（含隔夜）</span>' \
-           f'<span style="display:inline-block;margin:0 6px 4px 0;padding:2px 9px;border-radius:999px;background:#1e293b;border:1px solid #334155;color:#cbd5e1;font-size:11.5px">约 {reading_min} 分钟读完</span>' \
-           f'<span style="display:inline-block;padding:2px 9px;border-radius:999px;background:#1e293b;border:1px solid #334155;color:#cbd5e1;font-size:11.5px">红涨绿跌 · 仅供研究</span>'
+    news_tag = "消息：近 4 小时增量" if is_flash else (
+        "消息：近 72 小时" if (b.session_cn or "") == "盘前" else
+        "消息：近 36 小时" if (b.session_cn or "") == "午盘" else
+        "消息：近 48 小时")
+    badges = [f"盘面：{board_tag}", news_tag]
+    badges += [f"约 {reading_min} 分钟读完", "红涨绿跌 · 仅供研究"]
+    tags = "".join(
+        f'<span style="display:inline-block;margin:0 6px 4px 0;padding:2px 9px;border-radius:999px;'
+        f'background:#1e293b;border:1px solid #334155;color:#cbd5e1;font-size:11.5px">'
+        f'{html.escape(x)}</span>'
+        for x in badges
+    )
     return (
         '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" '
         'style="background:#0f172a;border-radius:12px;margin-bottom:16px;table-layout:fixed">'
@@ -390,10 +400,10 @@ def _callout_section(lines: list[str]) -> str:
             rest = re.sub(r"^今日推演\s*[:：]?\s*", "", rest).strip()
             if rest:
                 blocks["trends"].append(rest)
-        elif txt.startswith(("操作清单", "今日操作", "持仓动作")):
+        elif txt.startswith(("操作清单", "今日操作", "持仓动作", "下午操作")):
             cur = "actions"
-            rest = re.sub(r"^(?:操作清单|今日操作|持仓动作)\s*[（(][^）)]*[）)]\s*[:：]?\s*", "", txt)
-            rest = re.sub(r"^(?:操作清单|今日操作|持仓动作)\s*[:：]?\s*", "", rest).strip()
+            rest = re.sub(r"^(?:操作清单|今日操作|持仓动作|下午操作)\s*[（(][^）)]*[）)]\s*[:：]?\s*", "", txt)
+            rest = re.sub(r"^(?:操作清单|今日操作|持仓动作|下午操作)\s*[:：]?\s*", "", rest).strip()
             if rest:
                 blocks["actions"].append(rest)
         elif txt.startswith("全局风险"):
@@ -446,12 +456,10 @@ def _callout_section(lines: list[str]) -> str:
         # moves alone cannot change them (user's 8-day / 230-trade review conclusion).
         rows.append(
             '<div style="margin:8px 15px 4px;padding:9px 11px;background:#f8fafc;border:1px dashed #94a3b8;border-radius:8px">'
-            '<div style="font-size:11.5px;font-weight:800;color:#475569;margin-bottom:3px">交易纪律（盘中提醒）</div>'
+            '<div style="font-size:11.5px;font-weight:800;color:#475569;margin-bottom:3px">交易纪律</div>'
             '<div style="font-size:12px;line-height:1.65;color:#334155">'
-            '只做计划内动作：价格到触发价/失效价才动手。盘中只有四类情况允许改计划——新基本面信息、'
-            '收盘确认的破位、同条件确认的更优风险收益比、降低组合风险；其余按原计划，不因分时波动或'
-            '「另一只涨得更好」换股。买入后至少隔 1 个完整交易日再卖，卖出后至少隔 1 个交易日再买回同板块。'
-            '现金是主动选择权，不必每天满仓。</div></div>'
+            '只做计划内动作：到触发价/失效价才动手；盘中只有新基本面、收盘确认破位、更优同条件机会、降低组合风险四类可改计划。'
+            '买入后至少隔 1 个完整交易日再卖。</div></div>'
         )
     if blocks["global"]:
         rows.append(block_head("全局风险", DOWN))
@@ -784,6 +792,69 @@ def _split_inline_items(content: str) -> list[str]:
         parts.append(buf.strip())
     parts = [p for p in parts if p]
     return parts if len(parts) >= 2 else [text]
+
+
+def _portfolio_holdings(lines: list[str]) -> str:
+    """Render the continuous model-follow portfolio section (07).
+
+    Groups by **bold** subheaders into compact cards; keeps the legacy renderer as
+    fallback when the ledger format is not detected.
+    """
+    clean = [l for l in lines if l.strip()]
+    if not clean:
+        return ""
+    heads = ("组合总览", "持仓延续", "今日调仓", "今日无需操作", "继续持有", "失效与风险", "理想持仓表")
+    grouped: dict[str, list[str]] = {}
+    order: list[str] = []
+    cur = ""
+    for raw in clean:
+        txt = raw.strip()
+        txt = re.sub(r"^[-*]\s*", "", txt)
+        m = re.match(r"^\*\*(.+?)\*\*\s*[:：]?\s*(.*)$", txt)
+        if m and any(k in m.group(1) for k in heads):
+            cur = next(k for k in heads if k in m.group(1))
+            if cur not in grouped:
+                grouped[cur] = []
+                order.append(cur)
+            rest = m.group(2).strip()
+            if rest:
+                grouped[cur].append(rest)
+            continue
+        if cur:
+            grouped[cur].append(txt)
+    if not order:
+        return _ideal_holdings(lines)
+    colors = {
+        "组合总览": ("#0f766e", "#ecfdf5", "#0d9488"),
+        "持仓延续": ("#1d4ed8", "#eff6ff", "#2563eb"),
+        "今日调仓": ("#b91c1c", "#fef2f2", "#dc2626"),
+        "今日无需操作": ("#475569", "#f8fafc", "#94a3b8"),
+        "继续持有": ("#475569", "#f8fafc", "#94a3b8"),
+        "失效与风险": ("#92400e", "#fffbeb", "#d97706"),
+        "理想持仓表": ("#334155", "#f8fafc", "#64748b"),
+    }
+    out = []
+    for head in order:
+        items = grouped.get(head) or []
+        if not items:
+            continue
+        fg, bg, bar = colors.get(head, ("#334155", "#f8fafc", "#64748b"))
+        label = head
+        if head == "今日调仓" and any("今天不需要操作" in x for x in items):
+            label = "今日调仓（今天不需要操作）"
+        rows = "".join(
+            '<div style="margin:4px 0;padding:6px 10px;background:#ffffff;border-radius:6px;'
+            'border-left:3px solid ' + bar + '">'
+            f'<div style="font-size:13px;line-height:1.65;color:{TEXT}">'
+            f'{_sentiment_spans(_bold_boards(_dir_span(_inline(x))))}</div></div>'
+            for x in items
+        )
+        out.append(
+            f'<div style="margin:10px 0;padding:10px 12px;border:1px solid #e2e8f0;border-radius:10px;background:{bg}">'
+            f'<div style="font-size:13.5px;font-weight:700;color:{fg};margin-bottom:4px">{html.escape(label)}</div>'
+            f'{rows}</div>'
+        )
+    return "".join(out)
 
 
 def _ideal_holdings(lines: list[str]) -> str:
@@ -1179,7 +1250,7 @@ def _flash_section(lines: list[str]) -> str:
             if rest:
                 cur_items.append(rest)
             # use a synthetic header only when the label is a known block name
-            if any(k in head for k in ("一句话", "盘面", "领先", "改计划", "观察", "结论", "变化")):
+            if any(k in head for k in ("一句话", "对照", "盘面", "领先", "新消息", "国家队", "改计划", "观察", "接下来", "结论", "变化", "组合", "今日动作")):
                 cur_head = head
             elif rest:
                 cur_items = [head + "：" + rest]
@@ -1188,7 +1259,9 @@ def _flash_section(lines: list[str]) -> str:
     if cur_head or cur_items:
         blocks.append((cur_head, cur_items))
 
-    colors = {"一句话": "#dc2626", "盘面": "#0e7490", "领先": "#d97706", "改计划": "#7c3aed", "观察": "#059669"}
+    colors = {"一句话": "#dc2626", "对照": "#7c3aed", "盘面": "#0e7490", "领先": "#d97706",
+              "新消息": "#d97706", "国家队": "#0d9488", "改计划": "#7c3aed",
+              "观察": "#059669", "接下来": "#059669", "组合": "#0f766e", "今日动作": "#b91c1c"}
     out = []
     for head, items in blocks:
         bar = "#94a3b8"
@@ -1425,16 +1498,54 @@ def _policy_rows(items: list[str]) -> str:
     return "".join(rows)
 
 
+def _national_foreign_rows(team_rows: list[str], foreign_rows: list[str]) -> str:
+    """Small cards for the national-team proxy and foreign-bank views."""
+    out = []
+    if team_rows:
+        out.append(
+            '<div style="font-size:11px;font-weight:700;color:#0f766e;letter-spacing:.06em;margin:10px 0 4px">'
+            '国家队每日代理（量比+份额+指数资金+融资，非持仓披露）</div>'
+        )
+        out.append(
+            "".join(
+                '<div style="margin:4px 0;padding:8px 11px;background:#f0fdfa;border-radius:6px;border-left:3px solid #0d9488">'
+                f'<div style="font-size:12.5px;line-height:1.65;color:{TEXT}">'
+                f'{_sentiment_spans(_bold_boards(_dir_span(_inline(x))))}</div></div>'
+                for x in team_rows
+            )
+        )
+    if foreign_rows:
+        out.append(
+            '<div style="font-size:11px;font-weight:700;color:#92400e;letter-spacing:.06em;margin:10px 0 4px">'
+            '外资机构观点（高盛/大摩/瑞银等，机构看法非事实）</div>'
+        )
+        out.append(
+            "".join(
+                '<div style="margin:4px 0;padding:8px 11px;background:#fffbeb;border-radius:6px;border-left:3px solid #f59e0b">'
+                f'<div style="font-size:12.5px;line-height:1.65;color:{TEXT}">'
+                f'{_sentiment_spans(_bold_boards(_dir_span(_inline(x))))}</div></div>'
+                for x in foreign_rows
+            )
+        )
+    return "".join(out)
+
+
 def _yesterday_and_global(lines: list[str]) -> str:
-    """02 昨日A股与外盘: A-share summary block (3-4 bullets) + external data rows."""
+    """02 昨日A股与外盘: A-share summary + team proxy + foreign views + external rows."""
     a_rows: list[str] = []
     ext_rows: list[str] = []
+    team_rows: list[str] = []
+    foreign_rows: list[str] = []
     a_labels = ("大盘", "资金", "杠杆与ETF", "杠杆", "ETF", "昨日A股", "盘面")
     for item in lines:
         if not item:
             continue
         plain = item.replace("**", "").strip()
-        if any(plain.startswith(lbl) for lbl in a_labels):
+        if plain.startswith(("国家队代理", "国家队")):
+            team_rows.append(item)
+        elif plain.startswith(("外资观点", "外资机构")):
+            foreign_rows.append(item)
+        elif any(plain.startswith(lbl) for lbl in a_labels):
             a_rows.append(item)
         else:
             ext_rows.append(item)
@@ -1444,6 +1555,7 @@ def _yesterday_and_global(lines: list[str]) -> str:
             '<div style="font-size:11px;font-weight:700;color:#0f766e;letter-spacing:.06em;margin:2px 0 4px">昨日A股（大盘 · 资金 · 杠杆/ETF）</div>'
         )
         out.append(_bullets(a_rows, color="#0f766e"))
+    out.append(_national_foreign_rows(team_rows, foreign_rows))
     if ext_rows:
         out.append(
             '<div style="font-size:11px;font-weight:700;color:#0f766e;letter-spacing:.06em;margin:12px 0 4px">隔夜外盘（含美股头部股链条）</div>'
@@ -1570,11 +1682,11 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
                     + '</div>') if reduce_heads else ''
             raw_lines = [_strip_bullet(l) if not (l.startswith("__SUB__") or l.startswith("__FORECAST__")) else l for l in kept]
             return out + legend + warn + _lowbuy_cards(raw_lines)
-        if title in ("理想持仓", "理想仓位"):
+        if title in ("理想持仓", "理想仓位", "理想持仓（模型跟单组合，连续账本）"):
             legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
-                      '今天的理想仓位结构：总仓位上限、进攻/防守/现金比例、已触发失效的减仓清单。</div>')
+                      '连续跟单组合：延续上期持仓，仅列今日真正需要执行的调仓、挂单、止损与持有清单。</div>')
             raw_lines = [_strip_bullet(l) if not (l.startswith("__SUB__") or l.startswith("__FORECAST__")) else l for l in lines]
-            return out + legend + _ideal_holdings(raw_lines)
+            return out + legend + _portfolio_holdings(raw_lines)
         if "大宗" in title or title in ("资源与大宗", "大宗资源"):
             legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
                       '石油/黄金/锂电资源等大宗与资源：只看位置与资金，不与科技主线抢位置；每行末尾给"能不能跟"。</div>')
@@ -1602,7 +1714,7 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
             return out + _bullets(clean, color=UP)
         if title in ("本期结论",):
             return out + _callout(" ".join(clean).replace("**", ""), label="本期结论", color="#0f766e")
-        if title == "盘中快报":
+        if name == "盘中快报" or title == "盘中快报":
             return out + _flash_section(clean)
         return out + _numbered(clean)
 
