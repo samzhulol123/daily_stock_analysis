@@ -40,19 +40,33 @@ MUTED = "#64748b"
 LINE = "#e2e8f0"
 BG = "#f1f5f9"
 
+# Precompiled patterns: email rendering calls these helpers thousands of times per send.
+_PLAIN_TIME_COLON = re.compile(r"(\d{1,2}):(\d{2})")
+_PLAIN_TIME_DASH = re.compile(r"(\d{1,2})-(\d{2})(?!\d)")
+_MD_BOLD = re.compile(r"\*\*(.+?)\*\*")
+_MD_CODE = re.compile(r"`(.+?)`")
+_MD_LINK = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
+_TONE_DOWN = re.compile(r"[-−]\d|跌|流出|回落|走弱|转负|退潮|失血|下探|走低|承压")
+_TONE_UP = re.compile(r"\+\d|涨|流入|走强|转正|修复|放量|回升|走俏")
+
 
 def _plain_time(text: str) -> str:
     """Break patterns QQ Mail auto-links (08:30, 12-15, 9.35) without inserting visible chars."""
-    text = re.sub(r"(\d{1,2}):(\d{2})", lambda m: m.group(1) + "\u200b:" + m.group(2), text)
-    text = re.sub(r"(\d{1,2})-(\d{2})(?!\d)", lambda m: m.group(1) + "\u2011" + m.group(2), text)
+    if ":" in text:
+        text = _PLAIN_TIME_COLON.sub("\\1\u200b:\\2", text)
+    if "-" in text:
+        text = _PLAIN_TIME_DASH.sub("\\1\u2011\\2", text)
     return text
 
 
 def _inline(text: str) -> str:
     safe = html.escape(text)
-    safe = re.sub(r"\*\*(.+?)\*\*", f'<strong style="color:#0f172a">\\1</strong>', safe)
-    safe = re.sub(r"`(.+?)`", '<code style="background:#f1f5f9;border-radius:3px;padding:0 3px">\\1</code>', safe)
-    safe = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r'<a href="\2" style="color:#2563eb;text-decoration:none">\1</a>', safe)
+    if "**" in safe:
+        safe = _MD_BOLD.sub('<strong style="color:#0f172a">\\1</strong>', safe)
+    if "`" in safe:
+        safe = _MD_CODE.sub('<code style="background:#f1f5f9;border-radius:3px;padding:0 3px">\\1</code>', safe)
+    if "](" in safe:
+        safe = _MD_LINK.sub(r'<a href="\2" style="color:#2563eb;text-decoration:none">\1</a>', safe)
     return _plain_time(safe)
 
 
@@ -70,32 +84,39 @@ BOARD_NAMES = [
 ]
 
 
+_SENTIMENT_PAT = re.compile(r"<strong[^>]*>\s*(利好|利空)\s*</strong>")
+_SENTIMENT_STYLE = {
+    "利好": f'<span style="display:inline-block;padding:0 5px;border-radius:3px;background:#fef2f2;color:{UP};font-weight:700">利好</span>',
+    "利空": f'<span style="display:inline-block;padding:0 5px;border-radius:3px;background:#ecfdf5;color:{DOWN};font-weight:700">利空</span>',
+}
+
+# One combined board-name pattern, built once (longest names first so e.g. 半导体设备 beats 半导体).
+_BOARD_NAMES = sorted(BOARD_NAMES, key=len, reverse=True)
+_BOARD_PAT = re.compile(
+    r"(?<![A-Za-z0-9])(?:" + "|".join(re.escape(n) for n in _BOARD_NAMES) + r")(?![A-Za-z0-9])"
+)
+_TAG_SPLIT = re.compile(r"(<[^>]+>)")
+_BOARD_BOLD = lambda m: f'<strong style="color:#0f172a">{m.group(0)}</strong>'  # noqa: E731
+
+
 def _sentiment_spans(html_text: str) -> str:
     """Color explicit '**利好**' / '**利空**' markers in 06 隔夜外盘 red/green.
 
     Only markers that were bold in Markdown are colored, so ordinary prose like "利好兑现"
     stays plain. _inline() has already turned **X** into <strong>X</strong>.
     """
-    html_text = re.sub(
-        r"<strong[^>]*>\s*利好\s*</strong>",
-        f'<span style="display:inline-block;padding:0 5px;border-radius:3px;background:#fef2f2;color:{UP};font-weight:700">利好</span>',
-        html_text)
-    html_text = re.sub(
-        r"<strong[^>]*>\s*利空\s*</strong>",
-        f'<span style="display:inline-block;padding:0 5px;border-radius:3px;background:#ecfdf5;color:{DOWN};font-weight:700">利空</span>',
-        html_text)
-    return html_text
+    return _SENTIMENT_PAT.sub(lambda m: _SENTIMENT_STYLE[m.group(1)], html_text)
 
 
 def _bold_boards(html_text: str) -> str:
     """Wrap plain board names in <strong>, but never inside an existing tag or <strong> span."""
     # A stray '**' means the model's bold pair was split across spans/bullets; drop the marker.
     html_text = html_text.replace("**", "")
-    names = sorted(BOARD_NAMES, key=len, reverse=True)
-    tokens = re.split(r"(<[^>]+>)", html_text)
+    if not any(n in html_text for n in BOARD_NAMES):
+        return html_text
     out: list[str] = []
     in_strong = 0
-    for token in tokens:
+    for token in _TAG_SPLIT.split(html_text):
         if token.startswith("<"):
             if token.startswith("<strong"):
                 in_strong += 1
@@ -106,21 +127,27 @@ def _bold_boards(html_text: str) -> str:
         if in_strong:
             out.append(token)
             continue
-        text = token
-        # Build a regex for all names (longest first) and replace in one pass to avoid nesting.
-        joined = "|".join(re.escape(n) for n in names)
-        pat = re.compile(r"(?<![A-Za-z0-9])(?:" + joined + r")(?![A-Za-z0-9])")
-        text = pat.sub(lambda m: f'<strong style="color:#0f172a">{m.group(0)}</strong>', text)
-        out.append(text)
+        out.append(_BOARD_PAT.sub(_BOARD_BOLD, token))
     return "".join(out)
 
 
 def _tone(text: str) -> str:
-    if re.search(r"[-−]\d|跌|流出|回落|走弱|转负|退潮|失血|下探|走低|承压", text):
+    if _TONE_DOWN.search(text):
         return "down"
-    if re.search(r"\+\d|涨|流入|走强|转正|修复|放量|回升|走俏", text):
+    if _TONE_UP.search(text):
         return "up"
     return "flat"
+
+
+def _rich(text: str) -> str:
+    """Common inline pipeline applied to nearly every rendered fragment."""
+    if not text:
+        return ""
+    html_text = _dir_span(_inline(text))
+    html_text = _bold_boards(html_text)
+    if "利好" in html_text or "利空" in html_text:
+        html_text = _sentiment_spans(html_text)
+    return html_text
 
 
 def _pill(label: str) -> str:
@@ -240,12 +267,14 @@ def _dir_span(text: str) -> str:
                 return f'<span style="color:{UP};font-weight:700">{m.group(0)}</span>'
         return m.group(0)
 
-    up_alt = "|".join(sorted(_UP_WORDS, key=len, reverse=True))
-    down_alt = "|".join(sorted(_DOWN_WORDS, key=len, reverse=True))
-    pat = re.compile(
-        r"([+＋]|[-−–—])?\s*((?:" + up_alt + r"|" + down_alt + r"))?\s*(\d+(?:\.\d+)?%)"
-    )
-    return pat.sub(repl, text)
+    return _DIR_PAT.sub(repl, text)
+
+
+_UP_ALT = "|".join(sorted(_UP_WORDS, key=len, reverse=True))
+_DOWN_ALT = "|".join(sorted(_DOWN_WORDS, key=len, reverse=True))
+_DIR_PAT = re.compile(
+    r"([+＋]|[-−–—])?\s*((?:" + _UP_ALT + r"|" + _DOWN_ALT + r"))?\s*(\d+(?:\.\d+)?%)"
+)
 
 
 class Brief:
@@ -367,7 +396,7 @@ def _action_rows(items: list[str]) -> list[str]:
                        'font-weight:800;color:#b91c1c;background:#fee2e2;margin-right:5px">降仓开关</span>')
             # strip the leading "已持有者：" / "未持有者：" / "已持有科技链者：" prefix since it is now a tag
             txt = re.sub(r"^(?:已持有|未持有|持仓|空仓|持有)者?[^：:]{0,8}[：:｜|]\s*", "", txt)
-            body_html = _sentiment_spans(_bold_boards(_dir_span(_inline(txt))))
+            body_html = _rich(txt)
             out.append(
                 '<div style="margin:3px 15px;padding:7px 10px;background:#fff7ed;border-radius:6px;'
                 'border-left:3px solid #f97316">'
@@ -433,7 +462,7 @@ def _callout_section(lines: list[str]) -> str:
     def bullet_rows(items: list[str], color: str) -> str:
         return "".join(
             f'<div style="margin:3px 15px 3px 15px;padding:6px 10px;background:#f8fafc;border-radius:6px;border-left:3px solid {color}">'
-            f'<div style="font-size:12.5px;line-height:1.65;color:#334155">{_sentiment_spans(_bold_boards(_dir_span(_inline(x))))}</div></div>'
+            f'<div style="font-size:12.5px;line-height:1.65;color:#334155">{_rich(x)}</div></div>'
             for x in items
         )
 
@@ -452,13 +481,13 @@ def _callout_section(lines: list[str]) -> str:
             rows.append(
                 f'<div style="margin:5px 15px;padding:9px 12px;background:{bg};border-radius:8px;border-left:4px solid {bar}">'
                 f'<div style="font-size:13px;line-height:1.65;font-weight:600;color:{fg}">'
-                f'{_sentiment_spans(_bold_boards(_dir_span(_inline(x))))}</div></div>'
+                f'{_rich(x)}</div></div>'
             )
     if blocks["trends"]:
         rows.append(block_head("今日推演", ACCENT))
         tr = "".join(
             f'<div style="margin:3px 15px;padding:6px 10px;background:#eff6ff;border-radius:6px;border-left:3px solid {ACCENT}">'
-            f'<div style="font-size:12.5px;line-height:1.65;color:#1e293b">{_sentiment_spans(_bold_boards(_dir_span(_inline(x))))}</div></div>'
+            f'<div style="font-size:12.5px;line-height:1.65;color:#1e293b">{_rich(x)}</div></div>'
             for x in blocks["trends"]
         )
         rows.append(tr)
@@ -515,7 +544,7 @@ def _numbered(items: list[str], accent: str = ACCENT) -> str:
             f'<tr><td width="26" valign="top" style="width:26px;padding-top:1px">'
             f'<span style="display:inline-block;width:18px;height:18px;line-height:18px;text-align:center;border-radius:999px;'
             f'background:#eff6ff;color:{accent};font-size:11px;font-weight:700">{i}</span></td>'
-            f'<td valign="top" style="font-size:13.5px;line-height:1.65;color:{TEXT}">{_sentiment_spans(_bold_boards(_dir_span(_inline(item))))}</td></tr></table>'
+            f'<td valign="top" style="font-size:13.5px;line-height:1.65;color:{TEXT}">{_rich(item)}</td></tr></table>'
         )
     return "".join(rows)
 
@@ -595,7 +624,7 @@ def _mainline_debate(lines: list[str]) -> str:
                     act = '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:800;color:#047857;background:#d1fae5;margin-right:4px">已持有者·减仓</span>'
                 elif re.search(r"加仓", body):
                     act = '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:800;color:#b91c1c;background:#fee2e2;margin-right:4px">已持有者·加仓</span>'
-            body_html = act + _sentiment_spans(_bold_boards(_dir_span(_inline(body))))
+            body_html = act + _rich(body)
             rows.append(
                 f'<div style="margin:5px 0;padding:7px 10px;background:{bg};border-radius:6px;border-left:3px solid {bar}">'
                 f'<div style="font-size:13px;line-height:1.65;color:{TEXT}"><strong style="color:{fg}">{html.escape(label)}</strong>'
@@ -741,7 +770,7 @@ def _lowbuy_cards(lines: list[str]) -> str:
                     act = '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:800;color:#b91c1c;background:#fee2e2;margin-right:4px">动作·加仓/低吸</span>'
                 elif re.search(r"止损", body):
                     act = '<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:800;color:#b91c1c;background:#fee2e2;margin-right:4px">动作·盯止损</span>'
-            body_html = act + _sentiment_spans(_bold_boards(_dir_span(_inline(body))))
+            body_html = act + _rich(body)
             rows.append(
                 f'<div style="margin:5px 0;padding:7px 10px;background:{bg};border-radius:6px;border-left:3px solid {bar}">'
                 f'<div style="font-size:13px;line-height:1.65;color:{TEXT}"><strong style="color:{fg}">{html.escape(label)}</strong>'
@@ -756,7 +785,7 @@ def _lowbuy_cards(lines: list[str]) -> str:
         for note in tail_notes:
             cards.append(
                 '<div style="margin:6px 0;padding:8px 11px;background:#f5f3ff;border-radius:8px;border-left:3px solid #a78bfa">'
-                f'<div style="font-size:12.5px;line-height:1.65;color:#4c1d95">{_sentiment_spans(_bold_boards(_dir_span(_inline(note))))}</div></div>'
+                f'<div style="font-size:12.5px;line-height:1.65;color:#4c1d95">{_rich(note)}</div></div>'
             )
         cur_title = None
         cur_items = []
@@ -860,7 +889,7 @@ def _portfolio_holdings(lines: list[str]) -> str:
             '<div style="margin:4px 0;padding:6px 10px;background:#ffffff;border-radius:6px;'
             'border-left:3px solid ' + bar + '">'
             f'<div style="font-size:13px;line-height:1.65;color:{TEXT}">'
-            f'{_sentiment_spans(_bold_boards(_dir_span(_inline(x))))}</div></div>'
+            f'{_rich(x)}</div></div>'
             for x in items
         )
         out.append(
@@ -906,7 +935,7 @@ def _watchlist_section(lines: list[str]) -> str:
             f'margin-bottom:3px">{html.escape(head)}</div>'
             + "".join(
                 f'<div style="font-size:13px;line-height:1.65;color:{TEXT};margin:3px 0">'
-                f'{_sentiment_spans(_bold_boards(_dir_span(_inline(x))))}</div>' for x in items
+                f'{_rich(x)}</div>' for x in items
             )
             + '</div>'
         )
@@ -1003,7 +1032,7 @@ def _ideal_holdings(lines: list[str]) -> str:
         blocks.append(
             '<div style="margin:6px 0 8px;padding:10px 12px;background:#ecfdf5;border-left:4px solid #0d9488;border-radius:6px">'
             f'<div style="font-size:12px;font-weight:700;color:#0f766e;margin-bottom:2px">仓位基调</div>'
-            f'<div style="font-size:13.5px;line-height:1.65;color:#115e59">{_sentiment_spans(_bold_boards(_dir_span(_inline(" ".join(lead)))))}</div></div>'
+            f'<div style="font-size:13.5px;line-height:1.65;color:#115e59">{_rich(" ".join(lead))}</div></div>'
         )
     for key in ("total", "attack", "defend", "inval", "table"):
         items = groups.get(key) or []
@@ -1029,18 +1058,18 @@ def _ideal_holdings(lines: list[str]) -> str:
                 if len(first.strip()) >= 6:
                     main_txt = first.strip()
                     secondary = rest.strip()
-            content_html = _sentiment_spans(_bold_boards(_dir_span(_inline(main_txt))))
+            content_html = _rich(main_txt)
             if secondary:
                 content_html += (
                     f'<div style="font-size:12px;line-height:1.6;color:#475569;margin-top:2px">'
-                    f'{_sentiment_spans(_bold_boards(_dir_span(_inline(secondary))))}</div>'
+                    f'{_rich(secondary)}</div>'
                 )
             if layers:
                 content_html += (
                     '<div style="margin-top:5px;padding:6px 9px;background:#ffffff;border:1px solid #ccfbf1;border-radius:6px">'
                     '<div style="font-size:11px;font-weight:800;color:#0f766e;margin-bottom:2px">三层仓位</div>'
                     f'<div style="font-size:12px;line-height:1.6;color:#115e59">'
-                    f'{_sentiment_spans(_bold_boards(_dir_span(_inline(layers))))}</div></div>'
+                    f'{_rich(layers)}</div></div>'
                 )
             # For 失效清单: bold board name prefix + action tag, then the action text.
             # Board names may carry a parenthesised price: "半导体设备ETF（588710，0.78<20日线0.807）：…"
@@ -1053,7 +1082,7 @@ def _ideal_holdings(lines: list[str]) -> str:
                     header = f'<strong style="color:#92400e">{html.escape(board_name)}</strong>'
                     if paren:
                         header += f' <span style="font-size:11.5px;color:#64748b">{html.escape(paren)}</span>'
-                    content_html = header + '　' + _sentiment_spans(_bold_boards(_dir_span(_inline(rest_txt))))
+                    content_html = header + '　' + _rich(rest_txt)
                 if re.search(r"减仓|减半|减\d+%|减\d成|止损|清仓|卖出|降仓", content):
                     content_html = ('<span style="display:inline-block;padding:1px 8px;border-radius:999px;'
                                     'font-size:11px;font-weight:800;color:#b91c1c;background:#fee2e2;margin-right:4px">'
@@ -1073,9 +1102,9 @@ def _ideal_holdings(lines: list[str]) -> str:
                     cat, rest = mm.group(1), mm.group(2)
                     content_html = (f'<span style="display:inline-block;padding:1px 7px;border-radius:4px;'
                                     f'font-size:11px;font-weight:700;color:#334155;background:#e2e8f0;margin-right:5px">{html.escape(cat)}</span>'
-                                    + _sentiment_spans(_bold_boards(_dir_span(_inline(rest)))))
+                                    + _rich(rest))
                 else:
-                    content_html = _sentiment_spans(_bold_boards(_dir_span(_inline(content))))
+                    content_html = _rich(content)
             rows.append(
                 f'<div style="margin:4px 0;padding:6px 10px;background:{bg};border-radius:6px;border-left:3px solid {bar}">'
                 f'<div style="font-size:13px;line-height:1.65;color:{TEXT}">{content_html}</div></div>'
@@ -1110,7 +1139,7 @@ def _commodity_section(lines: list[str]) -> str:
         out.append(
             '<div style="margin:6px 0 8px;padding:9px 12px;background:#fffbeb;border-left:4px solid #d97706;border-radius:6px">'
             f'<div style="font-size:12px;font-weight:700;color:#92400e;margin-bottom:2px">大宗在交易什么</div>'
-            f'<div style="font-size:13px;line-height:1.65;color:#78350f">{_sentiment_spans(_bold_boards(_dir_span(_inline(lead_txt))))}</div></div>'
+            f'<div style="font-size:13px;line-height:1.65;color:#78350f">{_rich(lead_txt)}</div></div>'
         )
     for r in rows:
         txt = r.replace("**", "")
@@ -1118,7 +1147,7 @@ def _commodity_section(lines: list[str]) -> str:
         m = re.match(r"^([^：:]{2,20})[：:]\s*(.+)$", txt)
         if m:
             head, body = m.group(1).strip(), m.group(2).strip()
-        body_html = _sentiment_spans(_bold_boards(_dir_span(_inline(body))))
+        body_html = _rich(body)
         # "能不能跟" verdict chips: 能跟/可观察/等回踩/不追/脉冲/不参与
         chip = ""
         if re.search(r"不追|不参与|脉冲|只是避险|不能跟|别追", body):
@@ -1188,21 +1217,21 @@ def _trend_section(lines: list[str]) -> str:
         out.append(
             '<div style="margin:6px 0 8px;padding:9px 12px;background:#eef2ff;border-left:4px solid #4f46e5;border-radius:6px">'
             f'<div style="font-size:12px;font-weight:700;color:#3730a3;margin-bottom:2px">大方向一句话</div>'
-            f'<div style="font-size:13px;line-height:1.65;color:#312e81">{_sentiment_spans(_bold_boards(_dir_span(_inline(lead_txt))))}</div></div>'
+            f'<div style="font-size:13px;line-height:1.65;color:#312e81">{_rich(lead_txt)}</div></div>'
         )
     if change:
         chg_txt = " ".join(x.replace("变化：", "").strip() for x in change)
         out.append(
             '<div style="margin:6px 0 8px;padding:8px 12px;background:#fffbeb;border-left:4px solid #d97706;border-radius:6px">'
             '<div style="font-size:12px;font-weight:700;color:#92400e;margin-bottom:2px">较上期变化</div>'
-            f'<div style="font-size:12.5px;line-height:1.6;color:#78350f">{_sentiment_spans(_bold_boards(_dir_span(_inline(chg_txt))))}</div></div>'
+            f'<div style="font-size:12.5px;line-height:1.6;color:#78350f">{_rich(chg_txt)}</div></div>'
         )
     if pick:
         pick_txt = " ".join(x.replace("本月只做：", "").replace("本月只做", "").strip() for x in pick)
         out.append(
             '<div style="margin:6px 0 8px;padding:8px 12px;background:#fef2f2;border-left:4px solid #dc2626;border-radius:6px">'
             '<div style="font-size:12px;font-weight:700;color:#b91c1c;margin-bottom:2px">本月只做</div>'
-            f'<div style="font-size:13px;line-height:1.6;color:#7f1d1d"><strong>{_sentiment_spans(_bold_boards(_dir_span(_inline(pick_txt))))}</strong></div></div>'
+            f'<div style="font-size:13px;line-height:1.6;color:#7f1d1d"><strong>{_rich(pick_txt)}</strong></div></div>'
         )
     for r in rows:
         txt = r.lstrip("-* ").strip()
@@ -1269,14 +1298,14 @@ def _trend_section(lines: list[str]) -> str:
             phase_html += f'<span style="display:inline-block;padding:1px 7px;border-radius:4px;font-size:11px;font-weight:700;color:#3730a3;background:#eef2ff;margin-right:4px">月线 {html.escape(month_txt)}</span>'
         if week_txt:
             phase_html += f'<span style="display:inline-block;padding:1px 7px;border-radius:4px;font-size:11px;font-weight:700;color:#0f766e;background:#ecfdf5;margin-right:4px">周线 {html.escape(week_txt)}</span>'
-        ev_html = _sentiment_spans(_bold_boards(_dir_span(_inline(evidence)))) if evidence else ""
+        ev_html = _rich(evidence) if evidence else ""
         rows_html = ""
         if ev_html:
             rows_html += f'<div style="font-size:12.5px;line-height:1.6;color:{TEXT};margin-top:3px">证据：{ev_html}</div>'
         if confirm:
-            rows_html += f'<div style="font-size:11.5px;line-height:1.55;color:#065f46;margin-top:2px">确认：{_sentiment_spans(_bold_boards(_dir_span(_inline(confirm))))}</div>'
+            rows_html += f'<div style="font-size:11.5px;line-height:1.55;color:#065f46;margin-top:2px">确认：{_rich(confirm)}</div>'
         if invalid:
-            rows_html += f'<div style="font-size:11.5px;line-height:1.55;color:#7f1d1d;margin-top:2px">推翻：{_sentiment_spans(_bold_boards(_dir_span(_inline(invalid))))}</div>'
+            rows_html += f'<div style="font-size:11.5px;line-height:1.55;color:#7f1d1d;margin-top:2px">推翻：{_rich(invalid)}</div>'
         out.append(
             f'<div style="margin:6px 0;padding:9px 11px;background:#fafaff;border-radius:8px;border-left:3px solid {bar}">'
             f'<div style="font-size:13.5px;font-weight:700;color:#0f172a;margin-bottom:2px">{_inline(name)} {chip}{chain_html}{phase_html}</div>'
@@ -1327,7 +1356,7 @@ def _flash_section(lines: list[str]) -> str:
                 break
         body = "".join(
             f'<div style="margin:3px 0;padding:6px 10px;background:#f8fafc;border-radius:6px">'
-            f'<div style="font-size:12.5px;line-height:1.62;color:{TEXT}">{_sentiment_spans(_bold_boards(_dir_span(_inline(x))))}</div></div>'
+            f'<div style="font-size:12.5px;line-height:1.62;color:{TEXT}">{_rich(x)}</div></div>'
             for x in items
         )
         head_html = f'<div style="font-size:12px;font-weight:800;color:{bar};margin:2px 0 3px">{html.escape(head)}</div>' if head else ""
@@ -1361,7 +1390,7 @@ def _weekly_section(lines: list[str]) -> str:
         out.append(
             '<div style="margin:6px 0 8px;padding:9px 12px;background:#ecfdf5;border-left:4px solid #0d9488;border-radius:6px">'
             f'<div style="font-size:12px;font-weight:700;color:#0f766e;margin-bottom:2px">本周一句话</div>'
-            f'<div style="font-size:13px;line-height:1.65;color:#115e59">{_sentiment_spans(_bold_boards(_dir_span(_inline(" ".join(lead)))))}</div></div>'
+            f'<div style="font-size:13px;line-height:1.65;color:#115e59">{_rich(" ".join(lead))}</div></div>'
         )
     for r in rows:
         txt = r.lstrip("-* ").strip()
@@ -1394,11 +1423,11 @@ def _weekly_section(lines: list[str]) -> str:
         week_html = f'<span style="display:inline-block;padding:1px 7px;border-radius:4px;font-size:11px;font-weight:700;color:#0f766e;background:#ecfdf5;margin-right:4px">周线 {html.escape(week)}</span>' if week else ""
         rows_html = ""
         if how:
-            rows_html += f'<div style="font-size:12.5px;line-height:1.6;color:{TEXT};margin-top:3px">布局方式：{_sentiment_spans(_bold_boards(_dir_span(_inline(how))))}</div>'
+            rows_html += f'<div style="font-size:12.5px;line-height:1.6;color:{TEXT};margin-top:3px">布局方式：{_rich(how)}</div>'
         if stop:
-            rows_html += f'<div style="font-size:11.5px;line-height:1.55;color:#7f1d1d;margin-top:2px">止损：{_sentiment_spans(_bold_boards(_dir_span(_inline(stop))))}</div>'
+            rows_html += f'<div style="font-size:11.5px;line-height:1.55;color:#7f1d1d;margin-top:2px">止损：{_rich(stop)}</div>'
         if watch:
-            rows_html += f'<div style="font-size:11.5px;line-height:1.55;color:#475569;margin-top:2px">观察点：{_sentiment_spans(_bold_boards(_dir_span(_inline(watch))))}</div>'
+            rows_html += f'<div style="font-size:11.5px;line-height:1.55;color:#475569;margin-top:2px">观察点：{_rich(watch)}</div>'
         out.append(
             f'<div style="margin:6px 0;padding:9px 11px;background:#f0fdfa;border-radius:8px;border-left:3px solid {bar}">'
             f'<div style="font-size:13.5px;font-weight:700;color:#0f172a;margin-bottom:2px">{_inline(name)} {chip}{week_html}</div>'
@@ -1475,7 +1504,7 @@ def _data_rows(items: list[str]) -> str:
         rows.append(
             '<div style="margin:4px 0;padding:7px 10px;background:#f8fafc;border-radius:6px;border-left:3px solid #0f766e">'
             f'<div style="font-size:12px;font-weight:700;color:#0f766e;margin-bottom:2px">{html.escape(label)}</div>'
-            f'<div style="font-size:12.5px;line-height:1.65;color:{TEXT}">{_sentiment_spans(_bold_boards(_dir_span(_inline(body))))}</div>'
+            f'<div style="font-size:12.5px;line-height:1.65;color:{TEXT}">{_rich(body)}</div>'
             '</div>'
         )
     return "".join(rows)
@@ -1492,7 +1521,7 @@ def _bullets(items: list[str], color: str | None = None) -> str:
         if m:
             bold, body = m.group(1), m.group(2)
         head = f'<strong style="color:#0f172a">{html.escape(bold)}</strong>：' if bold else ""
-        content_html = _sentiment_spans(_bold_boards(_dir_span(_inline(body))))
+        content_html = _rich(body)
         rows.append(
             f'<div style="margin:6px 0;padding:8px 11px;background:#f8fafc;border-radius:8px;border-left:3px solid {bar}">'
             f'<div style="font-size:13.5px;line-height:1.65;color:{TEXT}">{head}{content_html}</div></div>'
@@ -1566,7 +1595,7 @@ def _national_foreign_rows(team_rows: list[str], foreign_rows: list[str]) -> str
             "".join(
                 '<div style="margin:4px 0;padding:8px 11px;background:#f0fdfa;border-radius:6px;border-left:3px solid #0d9488">'
                 f'<div style="font-size:12.5px;line-height:1.65;color:{TEXT}">'
-                f'{_sentiment_spans(_bold_boards(_dir_span(_inline(x))))}</div></div>'
+                f'{_rich(x)}</div></div>'
                 for x in team_rows
             )
         )
@@ -1579,7 +1608,7 @@ def _national_foreign_rows(team_rows: list[str], foreign_rows: list[str]) -> str
             "".join(
                 '<div style="margin:4px 0;padding:8px 11px;background:#fffbeb;border-radius:6px;border-left:3px solid #f59e0b">'
                 f'<div style="font-size:12.5px;line-height:1.65;color:{TEXT}">'
-                f'{_sentiment_spans(_bold_boards(_dir_span(_inline(x))))}</div></div>'
+                f'{_rich(x)}</div></div>'
                 for x in foreign_rows
             )
         )
@@ -1810,13 +1839,20 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
     )
 
 
+_SCRIPT_STYLE_RE = re.compile(r"<(script|style).*?</\1>", re.S)
+_BLOCK_END_RE = re.compile(r"</(?:p|div|li|tr|h[1-6])>")
+_BR_RE = re.compile(r"<br\s*/?>")
+_ANY_TAG_RE = re.compile(r"<[^>]+>")
+_MULTI_NL_RE = re.compile(r"\n{3,}")
+
+
 def plain_text_from_html(doc: str) -> str:
-    text = re.sub(r"<(script|style).*?</\1>", "", doc, flags=re.S)
-    text = re.sub(r"</(p|div|li|tr|h[1-6])>", "\n", text)
-    text = re.sub(r"<br\s*/?>", "\n", text)
-    text = re.sub(r"<[^>]+>", "", text)
+    text = _SCRIPT_STYLE_RE.sub("", doc)
+    text = _BLOCK_END_RE.sub("\n", text)
+    text = _BR_RE.sub("\n", text)
+    text = _ANY_TAG_RE.sub("", text)
     text = html.unescape(text)
-    return re.sub(r"\n{3,}", "\n\n", text).strip()
+    return _MULTI_NL_RE.sub("\n\n", text).strip()
 
 
 def subject_for(markdown: str, date: str, board_date: str = "", session_cn: str = "盘前") -> str:
@@ -1882,15 +1918,16 @@ def send(cfg: dict, subject: str, markdown: str, date: str = "", board_date: str
 
 def _deliver(host: str, port: int, sender: str, password: str,
              receivers: list[str], msg: EmailMessage, ctx: ssl.SSLContext) -> None:
+    payload = msg.as_string()  # serialize once (small win, also avoids resend re-encoding)
     if port == 587:
         with smtplib.SMTP(host, port, timeout=30) as server:
             server.starttls(context=ctx)
             server.login(sender, password)
-            server.sendmail(sender, receivers, msg.as_string())
+            server.sendmail(sender, receivers, payload)
     else:
         with smtplib.SMTP_SSL(host, port, timeout=30, context=ctx) as server:
             server.login(sender, password)
-            server.sendmail(sender, receivers, msg.as_string())
+            server.sendmail(sender, receivers, payload)
 
 
 def receiver_ok(receivers: list[str]) -> bool:

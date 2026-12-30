@@ -1539,9 +1539,29 @@ def enforce_decision_consistency(body: str, ctx: dict, verdict: str) -> str:
     return "\n".join(out) + ("\n" if body.endswith("\n") else "")
 
 
+_CTX_JSON_CACHE: dict[int, tuple[dict, str]] = {}
+
+
+def _ctx_json(ctx: dict) -> str:
+    """Serialize the sanitized JSON payload once per ctx object (read-only for all roles).
+
+    `sanitize_context(ctx)` builds a fresh dict on every call; caching the serialized JSON
+    avoids repeating that work for each parallel role while staying keyed on the ctx object.
+    """
+    if not isinstance(ctx, dict):
+        return json.dumps(sanitize_context(ctx), ensure_ascii=False, separators=(",", ":"))
+    key = id(ctx)
+    hit = _CTX_JSON_CACHE.get(key)
+    if hit is not None and hit[0] is ctx:
+        return hit[1]
+    data = _ctx_json(ctx)
+    _CTX_JSON_CACHE[key] = (ctx, data)
+    return data
+
+
 def _memo(ctx: dict, cfg: dict, prompt: str, timeout: int, label: str) -> str:
     """Run one analyst call with the full data JSON; failures return ''."""
-    data = json.dumps(sanitize_context(ctx), ensure_ascii=False, separators=(",", ":"))
+    data = _ctx_json(ctx)
     user_txt = "以下是A股板块数据、隔夜外盘、美股头部股（含上下游公司池）与新闻（JSON；盘前/晚间窗口更长）：\n" + data
     if label.endswith("派"):
         user_txt += "\n\n请从候选池中为强势主线板块与低吸板块各提名 1~2 只最值得跟踪的个股，写明代码/名称/理由/风险。"
@@ -1575,7 +1595,7 @@ def _parallel(cfg: dict, jobs: list[tuple[str, str]], ctx: dict, timeout: int) -
 
 
 def _exchange_memo(ctx: dict, cfg: dict, prompt: str, own: str, other: str, label: str, timeout: int) -> str:
-    data = json.dumps(sanitize_context(ctx), ensure_ascii=False, separators=(",", ":"))
+    data = _ctx_json(ctx)
     try:
         return _chat(cfg, [
             {"role": "system", "content": _with_rules(prompt)},
@@ -1775,7 +1795,7 @@ def call_llm(ctx: dict, cfg: dict, timeout: int = 180) -> str:
 
     import concurrent.futures as _cf
 
-    data = json.dumps(sanitize_context(ctx), ensure_ascii=False, separators=(",", ":"))
+    data = _ctx_json(ctx)
     # Round 1 runs the 7 analysts AND the 4 stock-pick nominators in the same batch.
     # Nominators only need data (not the analyst notes), so the entire stock PK can
     # overlap round 1 and the debate instead of waiting for the notes.

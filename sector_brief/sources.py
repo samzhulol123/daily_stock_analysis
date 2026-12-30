@@ -217,7 +217,9 @@ def fetch_indices() -> list[dict]:
 def fetch_index_pct_history(days: int = 6) -> dict[str, list[float]]:
     """Daily pct change for our tracked indices via Sina (for style leadership trends)."""
     out: dict[str, list[float]] = {}
-    for name, symbol in INDEX_CODES:
+
+    def _one(pair: tuple[str, str]) -> tuple[str, list[float]] | None:  # noqa: E306
+        name, symbol = pair
         try:
             q = urllib.parse.urlencode({
                 "symbol": symbol, "scale": "240", "ma": "no", "datalen": str(days + 1),
@@ -226,11 +228,15 @@ def fetch_index_pct_history(days: int = 6) -> dict[str, list[float]]:
             rows = json.loads(raw.decode("utf-8", "replace").strip() or "[]")
             closes = [float(r["close"]) for r in rows if r.get("close")]
             pcts = [round((closes[i] / closes[i - 1] - 1) * 100, 2) for i in range(1, len(closes))]
-            if pcts:
-                out[name] = pcts
+            return (name, pcts) if pcts else None
         except Exception as exc:  # noqa: BLE001 - per-index best effort
             print(f"[index-flow] {name} failed: {exc}", flush=True)
-            continue
+            return None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(INDEX_CODES))) as ex:
+        for res in ex.map(_one, INDEX_CODES):
+            if res:
+                out[res[0]] = res[1]
     return out
 
 
@@ -274,8 +280,8 @@ def fetch_index_moneyflow() -> list[dict]:
     Falls back to a market-wide industry-sum proxy (see fetch_global_markets) when Eastmoney
     is blocked from the runner. Returns per-index main/super/large and 3-day main sum (亿).
     """
-    out = []
-    for name, secid in INDEX_FLOW_CODES:
+    def _one(pair: tuple[str, str]) -> dict | None:
+        name, secid = pair
         for host in ("push2.eastmoney.com", "push2delay.eastmoney.com"):
             try:
                 u = (f"https://{host}/api/qt/stock/fflow/kline/get?"
@@ -298,19 +304,21 @@ def fetch_index_moneyflow() -> list[dict]:
                 if not rows:
                     continue
                 last = rows[-1]
-                out.append({
+                return {
                     "name": name,
                     "date": last["date"],
                     "main_yi": round(last["main"] / 1e8, 1),
                     "super_yi": round(last["super"] / 1e8, 1),
                     "large_yi": round(last["large"] / 1e8, 1),
                     "main3_yi": round(sum(r["main"] for r in rows[-3:]) / 1e8, 1),
-                })
-                break
+                }
             except Exception as exc:  # noqa: BLE001 - try next host
                 print(f"[index-flow] {name}@{host} failed: {exc}", flush=True)
                 continue
-    return out
+        return None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(INDEX_FLOW_CODES))) as ex:
+        return [r for r in ex.map(_one, INDEX_FLOW_CODES) if r]
 
 
 ETF_SHARE_CODES = [
@@ -827,8 +835,8 @@ def _sina_asia(symbol: str) -> dict | None:
 
 def fetch_asia_peers() -> list[dict]:
     """Asian equity peers open before the A-share session (Korea opens 08:00 Beijing)."""
-    out = []
-    for name, secid, sina_symbol in ASIA_PEERS:
+    def _one(item: tuple[str, str, str]) -> dict | None:
+        name, secid, sina_symbol = item
         row = None
         try:
             q = urllib.parse.urlencode({"secid": secid, "fltt": "2",
@@ -845,9 +853,10 @@ def fetch_asia_peers() -> list[dict]:
             row = None
         if row is None:
             row = _sina_asia(sina_symbol)
-        if row:
-            out.append({"name": name, **row})
-    return out
+        return {"name": name, **row} if row else None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(ASIA_PEERS))) as ex:
+        return [r for r in ex.map(_one, ASIA_PEERS) if r]
 
 
 def _fx_from_frankfurter(days: int = 40) -> dict:
@@ -959,11 +968,12 @@ def fetch_economic_calendar(days_ahead: int = 2) -> dict:
         s = str(v) if v is not None else ""
         return "" if s in ("", "nan", "None", "NaN") else s
 
-    for offset in range(0, days_ahead + 1):
+    def _fetch_day(offset: int) -> tuple[int, list[dict], str | None]:
         day = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=offset)
         s_ts = int(day.timestamp())
         e_ts = int((day + timedelta(days=1)).timestamp())
         rows: list[dict] = []
+        err: str | None = None
         # Primary: direct WSCN API
         try:
             url = f"https://api-one-wscn.awtmt.com/apiv1/finance/macrodatas?start={s_ts}&end={e_ts}"
@@ -985,7 +995,7 @@ def fetch_economic_calendar(days_ahead: int = 2) -> dict:
                     "previous": _fmt_num(it.get("previous")),
                 })
         except Exception as exc:  # noqa: BLE001
-            out["errors"].append(f"calendar direct: {exc}")
+            err = f"calendar direct: {exc}"
         # Fallback: akshare wrapper
         if not rows:
             try:
@@ -1004,6 +1014,14 @@ def fetch_economic_calendar(days_ahead: int = 2) -> dict:
                         })
             except Exception:  # noqa: BLE001
                 pass
+        return offset, rows, err
+
+    # Independent days -> fetch concurrently, then merge in day order.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, days_ahead + 1)) as ex:
+        day_results = list(ex.map(_fetch_day, range(0, days_ahead + 1)))
+    for offset, rows, err in day_results:
+        if err:
+            out["errors"].append(err)
         for it in rows:
             if it["region"] not in regions or it["importance"] < 3 or not it["event"]:
                 continue
@@ -1057,12 +1075,20 @@ BOARD_ETF = [
 ]
 
 
+_KLINE_CACHE: dict[tuple[str, int], tuple[float, list[dict]]] = {}
+_KLINE_TTL = 180.0  # seconds; same-code calls within a run (ETF anchor / watchlist / portfolio) share one fetch
+
+
 def _tencent_kline_bars(code: str, days: int = 60) -> list[dict]:
     """Daily bars for an A-share/ETF from Tencent, tolerating WAF on the qfq endpoint.
 
     web.ifzq.gtimg.cn fqkline sometimes returns an HTML WAF challenge (to curl from
     some hosts), so fall back to the unadjusted kline endpoint which answers JSON.
     """
+    key = (code, int(days))
+    hit = _KLINE_CACHE.get(key)
+    if hit and time.time() - hit[0] < _KLINE_TTL:
+        return [dict(r) for r in hit[1]]
     urls = [
         f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={code},day,,,{days},qfq",
         f"https://web.ifzq.gtimg.cn/appstock/app/kline/kline?param={code},day,,,{days}",
@@ -1085,6 +1111,7 @@ def _tencent_kline_bars(code: str, days: int = 60) -> list[dict]:
                 except (TypeError, ValueError):
                     continue
             if out:
+                _KLINE_CACHE[key] = (time.time(), out)
                 return out
         except Exception:  # noqa: BLE001
             continue
@@ -1144,23 +1171,30 @@ def fetch_etf_quotes(codes: list[str]) -> dict[str, dict]:
             }
     except Exception as exc:  # noqa: BLE001
         print(f"[etf-quotes] qt failed: {exc}", flush=True)
-    for code in wanted:
-        if code in out:
-            continue
+    missing = [code for code in wanted if code not in out]
+    if not missing:
+        return out
+
+    def _fallback_one(code: str) -> tuple[str, dict | None]:
         try:
             bars = _etf_kline(code, days=3)
             if not bars:
-                continue
+                return code, None
             last = bars[-1]
             prev_close = bars[-2]["close"] if len(bars) >= 2 else last["close"]
-            out[code] = {
+            return code, {
                 "name": code, "date": last["date"], "open": round(last["open"], 3),
                 "high": round(last["high"], 3), "low": round(last["low"], 3),
                 "close": round(last["close"], 3),
                 "pct": round((last["close"] / prev_close - 1) * 100, 2) if prev_close else None,
             }
         except Exception:  # noqa: BLE001
-            continue
+            return code, None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(missing))) as ex:
+        for code, q in ex.map(_fallback_one, missing):
+            if q:
+                out[code] = q
     return out
 
 
@@ -1307,6 +1341,7 @@ def _period_bars(code: str, period: str, count: int = 80) -> list[dict]:
                 except (TypeError, ValueError):
                     continue
             if out:
+                _KLINE_CACHE[key] = (time.time(), out)
                 return out
         except Exception:  # noqa: BLE001
             continue
@@ -1672,16 +1707,17 @@ def fetch_stock_technicals(codes: list[str], days: int = 40) -> dict[str, dict]:
     {code: {close, pct, ma5, ma20, ret5, high20, low20, vol_ratio}}. Bounded to ~30 codes.
     """
     out: dict[str, dict] = {}
-    for raw_code in codes[:32]:
+
+    def _one(raw_code: str) -> tuple[str, dict] | None:
         code = str(raw_code).strip().lower()
         if not code:
-            continue
+            return None
         if not code.startswith(("sh", "sz", "bj")):
             code = ("sh" if code.startswith("6") else "sz" if code.startswith(("0", "3")) else "bj") + code
         try:
             bars = _tencent_kline_bars(code, days)
             if len(bars) < 21:
-                continue
+                return None
             closes = [b["close"] for b in bars]
             close = closes[-1]
             ma5 = sum(closes[-5:]) / 5
@@ -1689,7 +1725,7 @@ def fetch_stock_technicals(codes: list[str], days: int = 40) -> dict[str, dict]:
             high20 = max(b["high"] for b in bars[-20:])
             low20 = min(b["low"] for b in bars[-20:])
             vol5 = sum(b["volume"] for b in bars[-6:-1]) / 5 if len(bars) >= 6 else 0
-            out[code[2:]] = {
+            return code[2:], {
                 "date": bars[-1]["date"],
                 "close": round(close, 2),
                 "pct": round((close / closes[-2] - 1) * 100, 2) if len(closes) >= 2 else None,
@@ -1701,24 +1737,54 @@ def fetch_stock_technicals(codes: list[str], days: int = 40) -> dict[str, dict]:
                 "vol_ratio": round(bars[-1]["volume"] / vol5, 2) if vol5 else None,
             }
         except Exception:  # noqa: BLE001
-            continue
+            return None
+
+    wanted = list(codes[:32])
+    if not wanted:
+        return out
+    # Each kline is an independent HTTP call; fetch concurrently (same results, ~6x faster).
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(wanted))) as ex:
+        for res in ex.map(_one, wanted):
+            if res:
+                out[res[0]] = res[1]
     return out
 
 
 def fetch_lowbuy_etfs(boards: list[str]) -> dict:
     """For each low-buy board, resolve a representative tradable ETF + its technical levels."""
-    out: dict[str, dict] = {}
+    resolved: list[tuple[str, str, str]] = []
     for board in boards:
         name = str(board or "")
         if not name:
             continue
         for keys, code, etf_name in BOARD_ETF:
             if any(k in name for k in keys):
-                rows = _etf_kline(code)
-                ind = _etf_indicators(rows)
-                if ind:
-                    out[name] = {"code": code, "name": etf_name, **ind}
+                resolved.append((name, code, etf_name))
                 break
+    if not resolved:
+        return {}
+
+    # Several boards often map to the same ETF; fetch each code once in parallel, but emit
+    # the dict in the original board order so downstream ordering stays deterministic.
+    unique_codes = list(dict.fromkeys(code for _, code, _ in resolved))
+    klines: dict[str, list[dict]] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(unique_codes))) as ex:
+        futs = {ex.submit(_etf_kline, code): code for code in unique_codes}
+        for fut in concurrent.futures.as_completed(futs):
+            code = futs[fut]
+            try:
+                klines[code] = fut.result() or []
+            except Exception:  # noqa: BLE001
+                klines[code] = []
+    inds: dict[str, dict] = {}
+    for code in unique_codes:
+        ind = _etf_indicators(klines.get(code) or [])
+        if ind:
+            inds[code] = ind
+    out: dict[str, dict] = {}
+    for name, code, etf_name in resolved:
+        if code in inds:
+            out[name] = {"code": code, "name": etf_name, **inds[code]}
     return out
 
 
@@ -1914,119 +1980,150 @@ def fetch_global_markets() -> dict:
     except Exception as exc:  # noqa: BLE001
         result["errors"].append(f"global quotes: {exc}")
 
-    us_leaders = fetch_us_leaders()
-    if us_leaders:
-        result["us_leaders"] = us_leaders
-    try:
-        hk_tech = fetch_hk_tech()
-        if hk_tech:
-            result["hk_tech"] = hk_tech
-    except Exception as exc:  # noqa: BLE001
-        result["errors"].append(f"hk tech: {exc}")
-    try:
-        idx_flow = fetch_index_moneyflow()
-        if idx_flow:
-            result["index_flow"] = idx_flow
-        else:
-            proxy = _market_flow_from_industries()
-            if proxy:
-                result["market_flow"] = proxy
-    except Exception as exc:  # noqa: BLE001
-        result["errors"].append(f"index flow: {exc}")
-    try:
-        margin = fetch_margin_balance()
-        if margin.get("rows"):
-            result["margin"] = margin
-    except Exception as exc:  # noqa: BLE001
-        result["errors"].append(f"margin: {exc}")
-    try:
+    # These blocks are independent HTTP/akshare calls; run the whole set concurrently so
+    # total latency is the slowest source rather than the sum of ~12 sequential calls.
+    def _hk():
+        return fetch_hk_tech() or None
+
+    def _flow():
+        rows = fetch_index_moneyflow()
+        if rows:
+            return [("index_flow", rows)]
+        proxy = _market_flow_from_industries()
+        return [("market_flow", proxy)] if proxy else []
+
+    def _etf_shares_task():
         from pathlib import Path as _P
         root = _P(__file__).resolve().parent
         state = (root.parent / "data" / "sector_brief" / "etf_shares.json") if (root.parent / ".github").exists() else (root / "data" / "etf_shares.json")
         etf = fetch_etf_shares(state)
-        if etf.get("rows"):
-            result["etf_shares"] = etf
-    except Exception as exc:  # noqa: BLE001
-        result["errors"].append(f"etf shares: {exc}")
-    try:
+        return etf if etf.get("rows") else None
+
+    def _cal_task():
         cal = fetch_economic_calendar()
-        if cal.get("today") or cal.get("upcoming"):
-            result["calendar"] = cal
-    except Exception as exc:  # noqa: BLE001
-        result["errors"].append(f"calendar: {exc}")
-    result["futures"] += fetch_a50_and_hsi_futures()
-    asia = fetch_asia_peers()
-    if asia:
-        result["asia_peers"] = asia
-    fx = fetch_dollar_and_cnh()
-    if "error" in fx:
-        result["errors"].append(f"fx: {fx['error']}")
-    else:
-        result["fx"] = fx
+        return cal if (cal.get("today") or cal.get("upcoming")) else None
 
-    # Semiconductor index via Sina daily history (free, no key).
-    try:
-        import akshare as ak
+    def _sox_task():
+        try:
+            import akshare as ak
+        except Exception:  # noqa: BLE001
+            return []
         us_daily = getattr(ak, "index_us_stock_sina", None) or getattr(ak, "index_us_daily_sina", None)
+        rows = []
         for name, symbol, unit in GLOBAL_SINA_DAILY:
-            df = us_daily(symbol=symbol)
-            if df is not None and len(df) >= 2:
-                last = df.iloc[-1]
-                prev = df.iloc[-2]
-                close, old = float(last["close"]), float(prev["close"])
-                pct = round((close / old - 1) * 100, 2) if old else 0.0
-                result["indices"].append({
-                    "name": name, "price": round(close, 2), "pct": pct,
-                    "time": str(last["date"]), "unit": unit,
-                })
-    except Exception as exc:  # noqa: BLE001
-        result["errors"].append(f"sox: {exc}")
+            try:
+                df = us_daily(symbol=symbol)
+                if df is not None and len(df) >= 2:
+                    last = df.iloc[-1]
+                    prev = df.iloc[-2]
+                    close, old = float(last["close"]), float(prev["close"])
+                    pct = round((close / old - 1) * 100, 2) if old else 0.0
+                    rows.append({
+                        "name": name, "price": round(close, 2), "pct": pct,
+                        "time": str(last["date"]), "unit": unit,
+                    })
+            except Exception:  # noqa: BLE001
+                continue
+        return rows
 
-    # US/CN treasury yields via akshare (daily close; US row is usually one day behind at 08:00 CST).
-    try:
+    def _bonds_task():
+        """US/CN treasury yields via akshare (daily close; US row is often one day behind)."""
         import akshare as ak  # lazy import; only needed for the bond block
         bond_fn = getattr(ak, "bond_zh_us_yield_em", None) or getattr(ak, "bond_zh_us_rate", None)
         if bond_fn is None:
             raise AttributeError("akshare has neither bond_zh_us_yield_em nor bond_zh_us_rate")
         df = bond_fn(start_date=(datetime.now(CST) - timedelta(days=40)).strftime("%Y%m%d"))
-        if df is not None and len(df):
-            df = df.dropna(subset=["日期"])
-            row = df.iloc[-1].to_dict()
-            # US yields are often blank on the latest row (published a day later), so take the
-            # last non-null value and its previous non-null value per series.
-            def pair(column: str):
-                if column not in df.columns:
-                    alt = column.replace("收益率", "")
-                    if alt in df.columns:
-                        column = alt
-                    else:
-                        return None, None, None
-                series = df[column].dropna().tolist()
-                if not series:
+        if df is None or not len(df):
+            return {}
+        df = df.dropna(subset=["日期"])
+        row = df.iloc[-1].to_dict()
+
+        # US yields are often blank on the latest row (published a day later), so take the
+        # last non-null value and its previous non-null value per series.
+        def pair(column: str):
+            if column not in df.columns:
+                alt = column.replace("收益率", "")
+                if alt in df.columns:
+                    column = alt
+                else:
                     return None, None, None
-                cur = float(series[-1])
-                old = float(series[-2]) if len(series) > 1 else None
-                change = None if old is None else round((cur - old) * 100, 1)
-                return round(cur, 3), change, None
-            us10, us10_chg, _ = pair("美国国债收益率10年")
-            us2, us2_chg, _ = pair("美国国债收益率2年")
-            us30, us30_chg, _ = pair("美国国债收益率30年")
-            cn10, cn10_chg, _ = pair("中国国债收益率10年")
-            spread, spread_chg, _ = pair("美国国债收益率10年-2年")
-            # Which calendar date the US series ends on
-            us_dates = df.dropna(subset=["美国国债收益率10年"])["日期"].tolist()
-            us_date = str(us_dates[-1]) if us_dates else None
-            result["bonds"] = {
-                "date": str(row.get("日期")),
-                "us_date": us_date,
-                "us10": us10, "us10_chg": us10_chg,
-                "us2": us2, "us2_chg": us2_chg,
-                "us30": us30, "us30_chg": us30_chg,
-                "us_spread_10_2": spread, "us_spread_chg": spread_chg,
-                "cn10": cn10, "cn10_chg": cn10_chg,
-            }
-    except Exception as exc:  # noqa: BLE001
-        result["errors"].append(f"bonds: {exc}")
+            series = df[column].dropna().tolist()
+            if not series:
+                return None, None, None
+            cur = float(series[-1])
+            old = float(series[-2]) if len(series) > 1 else None
+            change = None if old is None else round((cur - old) * 100, 1)
+            return round(cur, 3), change, None
+
+        us10, us10_chg, _ = pair("美国国债收益率10年")
+        us2, us2_chg, _ = pair("美国国债收益率2年")
+        us30, us30_chg, _ = pair("美国国债收益率30年")
+        cn10, cn10_chg, _ = pair("中国国债收益率10年")
+        spread, spread_chg, _ = pair("美国国债收益率10年-2年")
+        us_dates = df.dropna(subset=["美国国债收益率10年"])["日期"].tolist()
+        us_date = str(us_dates[-1]) if us_dates else None
+        return {
+            "date": str(row.get("日期")),
+            "us_date": us_date,
+            "us10": us10, "us10_chg": us10_chg,
+            "us2": us2, "us2_chg": us2_chg,
+            "us30": us30, "us30_chg": us30_chg,
+            "us_spread_10_2": spread, "us_spread_chg": spread_chg,
+            "cn10": cn10, "cn10_chg": cn10_chg,
+        }
+
+    def _margin_task():
+        margin = fetch_margin_balance()
+        return margin if margin.get("rows") else None
+
+    tasks = [
+        ("us_leaders", fetch_us_leaders),
+        ("hk_tech", _hk),
+        ("flow", _flow),
+        ("margin", _margin_task),
+        ("etf_shares", _etf_shares_task),
+        ("calendar", _cal_task),
+        ("futures_asia", fetch_a50_and_hsi_futures),
+        ("asia_peers", fetch_asia_peers),
+        ("fx", fetch_dollar_and_cnh),
+        ("sox", _sox_task),
+        ("bonds", _bonds_task),
+    ]
+    def _run(key: str, fn):
+        try:
+            return key, fn(), None
+        except Exception as exc:  # noqa: BLE001
+            return key, None, exc
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(10, len(tasks))) as ex:
+        futs = [ex.submit(_run, key, fn) for key, fn in tasks]
+        outcomes = [fut.result() for fut in futs]
+    # Merge in the original task order so section ordering stays deterministic.
+    for key, val, err in outcomes:
+        if err is not None:
+            result["errors"].append(f"{key}: {err}")
+            continue
+        if key in ("us_leaders", "hk_tech", "margin", "etf_shares", "calendar"):
+            if val:
+                result[key] = val
+        elif key == "flow":
+            for name, payload in (val or []):
+                result[name] = payload
+        elif key == "futures_asia":
+            result["futures"] += val or []
+        elif key == "asia_peers":
+            if val:
+                result["asia_peers"] = val
+        elif key == "fx":
+            if isinstance(val, dict) and "error" in val:
+                result["errors"].append(f"fx: {val['error']}")
+            elif val:
+                result["fx"] = val
+        elif key == "sox":
+            result["indices"] += val or []
+        elif key == "bonds":
+            if val:
+                result["bonds"] = val
     return result
 
 
@@ -2048,21 +2145,26 @@ def fetch_sina(limit: int = 800, pages: int = 30) -> list[dict]:
     # 7x24 feed has ~50 items/page, ~35 pages/day on busy days. 30 pages (~1500 items)
     # covers a full weekend + Monday morning so weekend news is not lost.
     pages = max(1, int(pages or 30))
-    for page in range(1, pages + 1):
+
+    def _page(page: int) -> list[dict] | None:
         q = urllib.parse.urlencode({
             "page": str(page), "page_size": "50", "zhibo_id": "152",
             "tag_id": "0", "type": "0", "dire": "f", "dpc": "1",
         })
-        data = get_json("https://zhibo.sina.com.cn/api/zhibo/feed?" + q,
-                        {"Referer": "https://finance.sina.com.cn/7x24/"})
+        try:
+            data = get_json("https://zhibo.sina.com.cn/api/zhibo/feed?" + q,
+                            {"Referer": "https://finance.sina.com.cn/7x24/"})
+        except Exception:  # noqa: BLE001 - keep other pages if one fails
+            return None
         feed = ((data.get("result") or {}).get("data") or {}).get("feed") or {}
+        page_items: list[dict] = []
         for row in feed.get("list") or []:
             text = _clean_text(row.get("rich_text"))
             if not text:
                 continue
             tags = [t.get("name") for t in (row.get("tag") or []) if isinstance(t, dict)]
             important = bool(row.get("is_focus") or row.get("is_top") or (row.get("top_value") or 0))
-            items.append({
+            page_items.append({
                 "source": "新浪7x24",
                 "time": str(row.get("create_time") or ""),
                 "text": text,
@@ -2070,8 +2172,13 @@ def fetch_sina(limit: int = 800, pages: int = 30) -> list[dict]:
                 "important": important,
                 "hot": int(row.get("top_value") or 0),
             })
-        if page < pages:
-            time.sleep(0.15 if pages <= 6 else 0.3)
+        return page_items
+
+    # Pages are independent; fetch in order-preserving batches so results stay newest-first.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, pages)) as ex:
+        for page_items in ex.map(_page, range(1, pages + 1)):
+            if page_items:
+                items.extend(page_items)
     return items[:limit]
 
 

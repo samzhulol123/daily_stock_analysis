@@ -7,6 +7,7 @@ context so the model can talk technicals instead of only news/money flow.
 """
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import re
 import subprocess
@@ -361,11 +362,21 @@ def attach_technicals(industries: list[dict], concepts: list[dict],
     code_map.update(_resolve_codes(ind_names, "industry"))
     code_map.update(_resolve_codes(con_names, "concept"))
 
+    if not code_map:
+        return {}
+
+    # Each board's daily bars is an independent HTTP call; fetch concurrently (same output).
+    def _one(pair: tuple[str, str]) -> tuple[str, dict]:
+        name, code = pair
+        try:
+            bars = _board_bars(code)
+            return name, (_indicators(bars) if bars else {}) or {}
+        except Exception:  # noqa: BLE001
+            return name, {}
+
     out: dict[str, dict] = {}
-    for name, code in code_map.items():
-        bars = _board_bars(code)
-        if bars:
-            ind = _indicators(bars)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(code_map))) as ex:
+        for name, ind in ex.map(_one, list(code_map.items())):
             if ind:
                 out[name] = ind
     return out

@@ -1519,14 +1519,17 @@ def build(options: dict | None = None) -> dict:
                       and not single_leader_warning(industries + clean_concepts, r.get("name") or "")]
             prelim.sort(key=lambda r: -(r.get("main20") or 0))
             seen_lb = set()
+            names_lb: list[str] = []
             for r in prelim[:8]:
                 nm = r.get("name")
                 if not nm or nm in seen_lb:
                     continue
                 seen_lb.add(nm)
-                cons = tech.fetch_board_constituents(nm, limit=10)
-                if cons:
-                    lowbuy_stocks[nm] = cons
+                names_lb.append(nm)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, max(1, len(names_lb)))) as ex:
+                for nm, cons in zip(names_lb, ex.map(lambda n: tech.fetch_board_constituents(n, limit=10), names_lb)):
+                    if cons:
+                        lowbuy_stocks[nm] = cons
         except Exception as exc:  # noqa: BLE001
             errors.append(f"constituents: {exc}")
 
@@ -1544,14 +1547,17 @@ def build(options: dict | None = None) -> dict:
                     scored.append((pct * 2 + main / 5, r))
             scored.sort(key=lambda kv: -kv[0])
             seen_ml: set[str] = set()
+            names_ml: list[str] = []
             for _, r in scored[:4]:
                 nm = r.get("name")
                 if not nm or nm in seen_ml:
                     continue
                 seen_ml.add(nm)
-                cons = tech.fetch_board_constituents(nm, limit=12)
-                if cons:
-                    mainline_stocks[nm] = cons
+                names_ml.append(nm)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, max(1, len(names_ml)))) as ex:
+                for nm, cons in zip(names_ml, ex.map(lambda n: tech.fetch_board_constituents(n, limit=12), names_ml)):
+                    if cons:
+                        mainline_stocks[nm] = cons
         except Exception as exc:  # noqa: BLE001
             errors.append(f"mainline stocks: {exc}")
 
@@ -1573,14 +1579,17 @@ def build(options: dict | None = None) -> dict:
                        and not single_leader_warning(industries + clean_concepts, r.get("name") or "")]
             prelim2.sort(key=lambda r: -((r.get("main20") or 0) + (r.get("main") or 0) * 2))
             seen_lb2 = set(lowbuy_stocks.keys())
+            names_lb2: list[str] = []
             for r in prelim2[:8]:
                 nm = r.get("name")
                 if not nm or nm in seen_lb2:
                     continue
                 seen_lb2.add(nm)
-                cons = tech.fetch_board_constituents(nm, limit=10)
-                if cons:
-                    lowbuy_stocks[nm] = cons
+                names_lb2.append(nm)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, max(1, len(names_lb2)))) as ex:
+                for nm, cons in zip(names_lb2, ex.map(lambda n: tech.fetch_board_constituents(n, limit=10), names_lb2)):
+                    if cons:
+                        lowbuy_stocks[nm] = cons
         except Exception as exc:  # noqa: BLE001
             errors.append(f"lowbuy constituents: {exc}")
 
@@ -1675,27 +1684,29 @@ def build(options: dict | None = None) -> dict:
                     "ma5": q.get("ma5"),
                     "ma20": q.get("ma20"),
                 }
-        # Personal stocks: own quote + MA5/MA20/ret5 (no board ETF fallback).
+        # Personal stocks: own quote + MA5/MA20/ret5 (no board ETF fallback). Fetched in
+        # parallel so 14+ holdings do not serialize 28 HTTP round-trips.
         if stock_codes and session != "intraday":
-            for c in stock_codes[:40]:
-                try:
-                    sq = watchlist._stock_quote(c)
-                    if sq:
-                        wl_quotes[c] = sq
-                        wl_indicators[c] = dict(sq)
-                except Exception:  # noqa: BLE001
-                    continue
+            for c, sq in watchlist.stock_quotes(stock_codes[:40]).items():
+                if sq:
+                    wl_quotes[c] = sq
+                    wl_indicators[c] = dict(sq)
         # Fill MA levels from daily kline; missing data stays None (never treated as break).
         missing_ind = [c for c in etf_codes if c not in wl_indicators or wl_indicators[c].get("ma20") is None]
         if missing_ind and session != "intraday":
-            for c in missing_ind[:12]:
+            import concurrent.futures as _cf
+
+            def _fill_ind(code: str) -> tuple[str, dict]:
                 try:
-                    rows = sources._etf_kline(c, days=60)
-                    ind = sources._etf_indicators(rows)
+                    ind = sources._etf_indicators(sources._etf_kline(code, days=60))
+                    return code, ind or {}
+                except Exception:  # noqa: BLE001
+                    return code, {}
+
+            with _cf.ThreadPoolExecutor(max_workers=min(8, len(missing_ind[:12]))) as ex:
+                for c, ind in ex.map(_fill_ind, missing_ind[:12]):
                     if ind:
                         wl_indicators[c] = {**wl_indicators.get(c, {}), **ind}
-                except Exception:  # noqa: BLE001
-                    continue
         watch_eval = watchlist.evaluate({
             "industries": industries,
             "all_concepts": clean_concepts,
@@ -1722,9 +1733,10 @@ def build(options: dict | None = None) -> dict:
         follow_codes = [h.get("code") for h in port_state.get("holdings", [])] + \
                        [o.get("code") for o in port_state.get("pending", [])]
         quotes = sources.fetch_etf_quotes(follow_codes) if follow_codes else {}
+        port_quotes = dict(quotes)
         if session != "premarket":
-            portfolio.execute_for_session(port_state, quotes, session, snapshot_date, title_date, regime)
-        portfolio.valuate(port_state, quotes, date=snapshot_date or title_date)
+            portfolio.execute_for_session(port_state, port_quotes, session, snapshot_date, title_date, regime)
+        portfolio.valuate(port_state, port_quotes, date=snapshot_date or title_date)
         if session in ("premarket", "midday"):
             portfolio.generate_orders(port_state, {
                 "lowbuy_etfs": lowbuy_etfs,
@@ -1736,8 +1748,8 @@ def build(options: dict | None = None) -> dict:
             # refresh quotes for any newly added conditional code
             new_codes = [o.get("code") for o in port_state.get("pending", []) if o.get("side") == "buy"]
             if new_codes:
-                quotes.update({k: v for k, v in sources.fetch_etf_quotes(new_codes).items() if k not in quotes})
-            portfolio.valuate(port_state, quotes, date=snapshot_date or title_date)
+                port_quotes.update({k: v for k, v in sources.fetch_etf_quotes(new_codes).items() if k not in port_quotes})
+            portfolio.valuate(port_state, port_quotes, date=snapshot_date or title_date)
         hs300 = next((i.get("pct") for i in indices if i.get("name") == "沪深300"), None)
         if session in ("premarket", "midday", "evening", "postmarket"):
             portfolio.record_benchmark(port_state, hs300, snapshot_date)

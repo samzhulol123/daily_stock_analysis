@@ -47,22 +47,64 @@ def _f(v) -> float | None:
         return None
 
 
-def _stock_quote(code: str) -> dict:
-    """Best-effort A-share stock quote via Tencent (close/pct/ret5 from daily bars)."""
+def _stock_radar_batch(codes: list[str]) -> dict[str, tuple[str, float, float]]:
+    """One multi-symbol Tencent qt call -> {code: (name, close, pct)}."""
     import sources
-    out: dict = {}
+    out: dict[str, tuple[str, float, float]] = {}
+    wanted = [str(c).strip().lower() for c in codes or [] if str(c or "").strip()]
+    if not wanted:
+        return out
     try:
-        raw = sources.http(f"https://qt.gtimg.cn/q={code}", timeout=10).decode("gbk", "replace")
-        m = re.search(r'"([^"]*)"', raw)
-        if m:
-            p = m.group(1).split("~")
-            if len(p) > 34:
+        raw = sources.http("https://qt.gtimg.cn/q=" + ",".join(wanted), timeout=10).decode("gbk", "replace")
+        for chunk in raw.split(";"):
+            if "~" not in chunk:
+                continue
+            m = re.search(r'v_(\w+)="([^"]*)"', chunk)
+            if not m:
+                continue
+            code = m.group(1).lower()
+            p = m.group(2).split("~")
+            if code not in wanted or len(p) <= 34:
+                continue
+            try:
                 close = float(p[3])
                 prev = float(p[4])
-                out = {"name": p[1], "close": round(close, 3),
-                       "pct": round((close / prev - 1) * 100, 2) if prev else None}
+            except (TypeError, ValueError):
+                continue
+            out[code] = (
+                p[1],
+                round(close, 3),
+                round((close / prev - 1) * 100, 2) if prev else None,
+            )
     except Exception:  # noqa: BLE001
         pass
+    return out
+
+
+def _stock_quote(code: str, seed: tuple[str, float, float] | None = None) -> dict:
+    """Best-effort A-share stock quote via Tencent (close/pct/ret5 from daily bars).
+
+    `seed` (name, close, pct) from `_stock_radar_batch` avoids the per-stock qt request.
+    """
+    import sources
+    out: dict = {}
+    if seed:
+        name, close, pct = seed
+        if close is not None:
+            out = {"name": name, "close": close, "pct": pct}
+    else:
+        try:
+            raw = sources.http(f"https://qt.gtimg.cn/q={code}", timeout=10).decode("gbk", "replace")
+            m = re.search(r'"([^"]*)"', raw)
+            if m:
+                p = m.group(1).split("~")
+                if len(p) > 34:
+                    close = float(p[3])
+                    prev = float(p[4])
+                    out = {"name": p[1], "close": round(close, 3),
+                           "pct": round((close / prev - 1) * 100, 2) if prev else None}
+        except Exception:  # noqa: BLE001
+            pass
     try:
         rows = sources._tencent_kline_bars(code, days=30)
         if len(rows) >= 6:
@@ -79,6 +121,28 @@ def _stock_quote(code: str) -> dict:
             out["ma20"] = round(sum(closes[-20:]) / 20, 3)
     except Exception:  # noqa: BLE001
         pass
+    return out
+
+
+def stock_quotes(codes: list[str]) -> dict[str, dict]:
+    """Fetch quotes for many A-share codes concurrently (same result shape as _stock_quote)."""
+    import concurrent.futures
+
+    wanted = list(dict.fromkeys(str(c).strip().lower() for c in codes or [] if str(c or "").strip()))
+    if not wanted:
+        return {}
+    radar = _stock_radar_batch(wanted)  # 1 request instead of N for the real-time leg
+    out: dict[str, dict] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(wanted))) as ex:
+        futs = {ex.submit(_stock_quote, c, radar.get(c)): c for c in wanted}
+        for fut in concurrent.futures.as_completed(futs):
+            code = futs[fut]
+            try:
+                q = fut.result()
+            except Exception:  # noqa: BLE001
+                q = {}
+            if q:
+                out[code] = q
     return out
 
 
