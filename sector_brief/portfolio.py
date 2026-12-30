@@ -741,7 +741,11 @@ def apply_to_report(body: str, state: dict, session: str, date: str = "") -> str
     section = _portfolio_section(state, session, date)
     body = re.sub(r"(?ms)^##\s*07[^\n]*\n.*?(?=^##\s\d|\Z)", section + "\n\n", body)
     if "## 07" not in body:
-        body = body.rstrip() + "\n\n" + section + "\n"
+        footer = "\n*自动生成，仅供研究，不构成买卖建议。*"
+        if body.rstrip().endswith(footer.strip()):
+            body = body.rstrip()[: -len(footer.strip())].rstrip() + "\n\n" + section + "\n\n" + footer.strip() + "\n"
+        else:
+            body = body.rstrip() + "\n\n" + section + "\n"
     acts = action_lines(state, session, date)
     block = "\n".join(f"- {x}" for x in acts)
     # Replace existing 操作清单 block inside 01 if present.
