@@ -265,9 +265,11 @@ class WilderRsiFallbackTestCase(unittest.TestCase):
         if rsi_utils.fp is not None:
             native_alert = rsi_utils.wilder_rsi(alert_like, 2)
             native_screen_val = screening_daily._compute_rsi(screening_like, 14)
-            self.assertEqual(float(fb_alert.iloc[-1]), float(native_alert.iloc[-1]))
-            self.assertEqual(fb_screen_val, native_screen_val)
-            self.assertTrue(np.array_equal(fb_alert.to_numpy(), native_alert.to_numpy(), equal_nan=True))
+            # Native and fallback use different rounding paths; equality here is
+            # numeric tolerance, not bit-for-bit (e.g. 70.0 vs 69.99999999999983).
+            self.assertAlmostEqual(float(fb_alert.iloc[-1]), float(native_alert.iloc[-1]), places=9)
+            self.assertAlmostEqual(fb_screen_val, native_screen_val, places=9)
+            self.assertTrue(np.allclose(fb_alert.to_numpy(), native_alert.to_numpy(), rtol=1e-9, atol=1e-9, equal_nan=True))
 
         overflow_series = pd.Series([7.9e28, 0.0, 7.9e28, 0.0], dtype="float64")
         with patch.object(rsi_utils, "fp", None):
@@ -283,7 +285,7 @@ class WilderRsiFallbackTestCase(unittest.TestCase):
         self.assertEqual(float(fb_max.iloc[-1]), 50.0)
         if rsi_utils.fp is not None:
             native_max = rsi_utils.wilder_rsi(in_range_max, 2)
-            self.assertTrue(np.array_equal(fb_max.to_numpy(), native_max.to_numpy(), equal_nan=True))
+            self.assertTrue(np.allclose(fb_max.to_numpy(), native_max.to_numpy(), rtol=1e-9, atol=1e-9, equal_nan=True))
 
     def test_fallback_rejects_underflow_to_zero_and_matches_native_boundaries(self) -> None:
         start_date = datetime(2026, 1, 1)
@@ -328,7 +330,7 @@ class WilderRsiFallbackTestCase(unittest.TestCase):
                 if rsi_utils.fp is not None:
                     native_vals = rsi_utils.wilder_rsi(boundary_series, 2)
                     self.assertTrue(
-                        np.array_equal(fb_vals.to_numpy(), native_vals.to_numpy(), equal_nan=True)
+                        np.allclose(fb_vals.to_numpy(), native_vals.to_numpy(), rtol=1e-9, atol=1e-9, equal_nan=True)
                     )
 
 
