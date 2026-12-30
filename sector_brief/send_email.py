@@ -1033,9 +1033,15 @@ def _trend_section(lines: list[str]) -> str:
     if not clean:
         return ""
     lead: list[str] = []
+    change: list[str] = []
     rows: list[str] = []
+    pick: list[str] = []
     for l in clean:
-        if re.match(r"^(?:结论|总结|总述|一句话)", l) or (not l.startswith("-") and "｜" not in l and "｜" not in l and len(l) < 80 and not l.startswith("**")):
+        if re.match(r"^(?:变化|变化：|月度变化|较上期)", l, re.S) or ("变化：" in l[:6]):
+            change.append(l)
+        elif re.match(r"^(?:本月只做|只做|本月结论|本月主做)", l):
+            pick.append(l)
+        elif re.match(r"^(?:结论|总结|总述|一句话)", l) or (not l.startswith("-") and "｜" not in l and len(l) < 80 and not l.startswith("**")):
             lead.append(l)
         else:
             rows.append(l)
@@ -1046,6 +1052,20 @@ def _trend_section(lines: list[str]) -> str:
             '<div style="margin:6px 0 8px;padding:9px 12px;background:#eef2ff;border-left:4px solid #4f46e5;border-radius:6px">'
             f'<div style="font-size:12px;font-weight:700;color:#3730a3;margin-bottom:2px">大方向一句话</div>'
             f'<div style="font-size:13px;line-height:1.65;color:#312e81">{_sentiment_spans(_bold_boards(_dir_span(_inline(lead_txt))))}</div></div>'
+        )
+    if change:
+        chg_txt = " ".join(x.replace("变化：", "").strip() for x in change)
+        out.append(
+            '<div style="margin:6px 0 8px;padding:8px 12px;background:#fffbeb;border-left:4px solid #d97706;border-radius:6px">'
+            '<div style="font-size:12px;font-weight:700;color:#92400e;margin-bottom:2px">较上期变化</div>'
+            f'<div style="font-size:12.5px;line-height:1.6;color:#78350f">{_sentiment_spans(_bold_boards(_dir_span(_inline(chg_txt))))}</div></div>'
+        )
+    if pick:
+        pick_txt = " ".join(x.replace("本月只做：", "").replace("本月只做", "").strip() for x in pick)
+        out.append(
+            '<div style="margin:6px 0 8px;padding:8px 12px;background:#fef2f2;border-left:4px solid #dc2626;border-radius:6px">'
+            '<div style="font-size:12px;font-weight:700;color:#b91c1c;margin-bottom:2px">本月只做</div>'
+            f'<div style="font-size:13px;line-height:1.6;color:#7f1d1d"><strong>{_sentiment_spans(_bold_boards(_dir_span(_inline(pick_txt))))}</strong></div></div>'
         )
     for r in rows:
         txt = r.lstrip("-* ").strip()

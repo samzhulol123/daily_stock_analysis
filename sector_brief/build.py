@@ -26,6 +26,7 @@ NEWS_ARCHIVE = DATA / "news_archive.jsonl"
 NEWS_STATE = DATA / "news_state.json"
 PREV_BRIEF = DATA / "last_brief.json"
 WEEKLY_PLAN = DATA / "weekly_plan.json"
+TREND_STATE = DATA / "trend_state.json"
 
 # Broad/index-style concepts that pollute top/bottom concept lists.
 JUNK_CONCEPT_KEYS = (
@@ -603,6 +604,49 @@ def _iso_week(date_str: str) -> str:
         return ""
 
 
+def _trend_snapshot(week_trend: dict) -> dict:
+    """Compact {theme: {month_phase, month_score, week_phase, week_score}} from week_trend."""
+    out = {}
+    for t in (week_trend or {}).get("themes") or []:
+        m = t.get("month") or {}
+        w = t.get("week") or {}
+        if not t.get("theme"):
+            continue
+        out[t["theme"]] = {
+            "month_phase": m.get("phase"), "month_score": m.get("score"),
+            "week_phase": w.get("phase"), "week_score": w.get("score"),
+        }
+    return out
+
+
+def load_prev_trend(board_date: str) -> dict:
+    """Prior full-day trend snapshot (for 09 '变化' comparison), only if its date < today."""
+    if not TREND_STATE.exists() or not board_date:
+        return {}
+    try:
+        prev = json.loads(TREND_STATE.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {}
+    if not prev.get("themes"):
+        return {}
+    # Same board date: not a "previous" snapshot (premarket/midday share the day).
+    if str(prev.get("board_date") or "") >= str(board_date):
+        return {}
+    return prev
+
+
+def save_trend_state(board_date: str, week_trend: dict, full_day: bool = True) -> None:
+    """Persist today's full-day trend snapshot for tomorrow's 09 变化 comparison."""
+    if not board_date or not full_day:
+        return
+    snap = _trend_snapshot(week_trend)
+    if not snap:
+        return
+    DATA.mkdir(parents=True, exist_ok=True)
+    TREND_STATE.write_text(json.dumps(
+        {"board_date": board_date, "themes": snap}, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
 def load_weekly_plan(board_date: str) -> dict:
     """Last saved weekly plan for the same ISO week (for '本周计划不改' continuity)."""
     if not WEEKLY_PLAN.exists() or not board_date:
@@ -1168,26 +1212,24 @@ def build(options: dict | None = None) -> dict:
         "artifacts": flow_artifacts[:8],
     }
 
-    # Session: premarket (before 09:30), midday (11:30-13:00), postmarket (after 15:00).
+    # Session: premarket (before 09:30), midday (11:30-13:00), evening (after close).
     # Override via options["session"] so a cron slot can force the intended slot (cron can run late).
     forced = (options.get("session") or "").strip().lower() or None
     minute = brief_time.hour * 60 + brief_time.minute
-    # A forced 午盘 whose generation would finish after the 15:00 close (the build takes
-    # ~15 minutes) must not be emailed with a 午盘 title and half-day numbers: upgrade
-    # it to 收盘 whenever the clock is already at/after 14:45.
-    if forced == "midday" and minute >= 14 * 60 + 45:
-        print(f"[build] forced midday at {brief_time.strftime('%H:%M')} -> postmarket (after close)", flush=True)
-        forced = "postmarket"
+    # Three fixed briefs: premarket / midday / evening. A late midday/premarket
+    # trigger landing after the 14:45 close window is upgraded to evening — one
+    # "today's review + tomorrow's watch points" mail instead of an extra forecast.
+    if forced in ("midday", "premarket") and minute >= 14 * 60 + 45:
+        print(f"[build] forced {forced} at {brief_time.strftime('%H:%M')} -> evening (after close)", flush=True)
+        forced = "evening"
     if forced in ("premarket", "midday", "postmarket", "evening"):
         session = forced
     elif minute < 9 * 60 + 30:
         session = "premarket"
     elif 11 * 60 + 30 <= minute < 13 * 60:
         session = "midday"
-    elif minute >= 20 * 60:
-        session = "evening"
     elif minute >= 15 * 60:
-        session = "postmarket"
+        session = "evening"
     else:
         session = "intraday"
     title_date = brief_time.strftime("%Y-%m-%d")
@@ -1244,6 +1286,7 @@ def build(options: dict | None = None) -> dict:
         "team_volume": team_volume,
         "long_trend": long_trend,
         "week_trend": week_trend,
+        "prev_trend": load_prev_trend(snapshot_date),
         "market_regime": market_regime(market, indices),
         "overseas_policy_shock": overseas_policy_shock(tagged, industries, clean_concepts),
         "single_leader_warnings": [w for w in (
@@ -1286,6 +1329,11 @@ def build(options: dict | None = None) -> dict:
         save_weekly_plan(snapshot_date, body)
     except Exception as exc:  # noqa: BLE001
         errors.append(f"weekly plan: {exc}")
+    # Only a full-day snapshot should become the "previous" trend baseline for 09.
+    try:
+        save_trend_state(snapshot_date, week_trend, full_day=(session not in ("midday", "intraday")))
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"trend state: {exc}")
     # Archive structured calls so the next closed session can score them against reality.
     if llm_used:
         try:
