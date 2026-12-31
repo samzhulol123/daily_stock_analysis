@@ -73,8 +73,9 @@ def _inline(text: str) -> str:
 # Sector keywords that get bolded in sections 7/8/9 (and anywhere else they appear).
 BOARD_NAMES = [
     "半导体设备", "半导体材料", "半导体", "存储器", "长鑫存储", "HBM", "存储芯片", "存储",
-    "人形机器人", "机器人执行器", "减速器", "机器人", "电机", "自动化设备",
+    "人形机器人", "机器人执行器", "减速器", "丝杠", "机器人", "电机", "自动化设备",
     "汽车零部件", "乘用车", "特斯拉链", "特斯拉概念", "智能驾驶", "固态电池", "锂电池",
+    "白酒", "酒店餐饮", "旅游", "免税", "白色家电", "啤酒", "乳业",
     "AI算力", "AI应用", "AI软件", "算力", "数据中心", "东数西算", "国产软件", "软件", "IT服务", "云计算",
     "光模块", "CPO", "液冷", "消费电子", "消费电子产业", "面板", "通信设备",
     "电力", "煤炭", "燃气", "火电", "风电", "光伏", "储能", "电网设备", "虚拟电厂",
@@ -173,6 +174,25 @@ def _decision_pill(label: str) -> str:
         f'color:{fg};background:{bg};border:1px solid {fg}33;margin:0 4px 0 0;white-space:nowrap">'
         f'决策·{html.escape(label)}</span>'
     )
+
+
+_CARD_META = re.compile(
+    r"[（(]((?:状态|类型|分支|子分支|链条|决策|持有周期|窗口|优先级|ETF)[：:].+)[）)]\s*$"
+)
+
+
+def _split_card_head(head_text: str) -> tuple[str, str]:
+    """Split board title from metadata, even when the name itself has parentheses.
+
+    Example: 软件开发/IT服务（含网络安全、信创）（状态：共振｜决策：观望）
+    """
+    text = (head_text or "").strip()
+    m = _CARD_META.search(text)
+    if not m:
+        m = re.search(r"[（(]([^（）]*?(?:状态|决策|类型|窗口)[^（）]*)[）)]\s*$", text)
+    if not m:
+        return text, ""
+    return text[:m.start()].strip(), m.group(1)
 
 
 def _head_pills(raw: str) -> str:
@@ -692,17 +712,12 @@ def _mainline_debate(lines: list[str]) -> str:
         if cur_title is None:
             return
         head_text = cur_title
-        pill = ""
-        m = re.search(r"[（(](.+)[）)]\s*$", head_text)
-        if m and "）" not in m.group(1)[:-1]:
-            # outermost parens: （状态：共振（强侧）｜决策：观望）
-            pass
-        if m:
-            pill = _head_pills(m.group(1))
-            head_text = head_text[:m.start()].strip()
+        name, meta = _split_card_head(head_text)
+        pill = _head_pills(meta) if meta else ""
+        head_text = name
         head_html = _inline(head_text.replace("**", "").strip())
         # The copyable stock-screen prompt only belongs to a 决策：加仓 card.
-        allow_prompt = "加仓" in (m.group(1) if m else "")
+        allow_prompt = "加仓" in meta
 
         rows = []
         screen_prompt = ""
@@ -832,13 +847,11 @@ def _lowbuy_cards(lines: list[str]) -> str:
             cur_items = []
             return
         head_text = cur_title
-        pill = ""
-        m = re.search(r"[（(](.+)[）)]\s*$", head_text)
-        if m:
-            pill = _head_pills(m.group(1))
-            head_text = head_text[:m.start()].strip()
+        name, meta = _split_card_head(head_text)
+        pill = _head_pills(meta) if meta else ""
+        head_text = name
         head_html = _inline(head_text.replace("**", "").strip())
-        allow_prompt = "加仓" in (m.group(1) if m else "")
+        allow_prompt = "加仓" in meta
         rows = []
         screen_prompt = ""
         tail_notes: list[str] = []
@@ -1256,10 +1269,10 @@ def _mainline_card(item: str) -> str:
     if len(parts) >= 2:
         head = parts[0]
         pill = ""
-        m = re.search(r"[（(]([^）)]+)[）)]\s*$", head)
-        if m:
-            pill = _pill(m.group(1))
-            head = head[:m.start()].strip()
+        name, meta = _split_card_head(head)
+        if meta:
+            pill = _head_pills(meta)
+            head = name
         body = "　".join(_bold_boards(_dir_span(_inline(p))) for p in parts[1:])
         return (
             f'<div style="margin:7px 0;padding:9px 11px;background:#f8fafc;border-radius:8px;border-left:3px solid {ACCENT}">'
@@ -1735,6 +1748,83 @@ def _yesterday_and_global(lines: list[str]) -> str:
     return "".join(out)
 
 
+def _event_row_style(label: str, body: str) -> tuple[str, str, str]:
+    blob = f"{label}{body}"
+    if any(k in blob for k in ("反向", "风险", "利空", "承压")):
+        return "#047857", "#ecfdf5", "#059669"
+    if any(k in blob for k in ("正向", "受益", "利好", "机会")):
+        return "#b91c1c", "#fef2f2", "#dc2626"
+    if any(k in blob for k in ("胜负", "验证", "辩证")):
+        return "#1d4ed8", "#eff6ff", "#2563eb"
+    if any(k in blob for k in ("催化", "政策窗口", "内核")):
+        return "#92400e", "#fffbeb", "#d97706"
+    return "#334155", "#f8fafc", "#64748b"
+
+
+def _event_outlook(lines: list[str]) -> str:
+    """Render 04 as dialectical opportunity cards instead of flat gray bullets."""
+    if not lines:
+        return ""
+    if not any(l.startswith("__SUB__") for l in lines):
+        rows = []
+        for item in lines:
+            text = _strip_bullet(item)
+            if not text:
+                continue
+            fg, bg, bar = _event_row_style("", text)
+            rows.append(
+                f'<div style="margin:6px 0;padding:8px 11px;background:{bg};border-radius:8px;border-left:3px solid {bar}">'
+                f'<div style="font-size:13.5px;line-height:1.65;color:{TEXT}">{_rich(text)}</div></div>'
+            )
+        return "".join(rows)
+
+    cards: list[str] = []
+    lead: list[str] = []
+    cur_title: str | None = None
+    cur_items: list[str] = []
+
+    def flush() -> None:
+        nonlocal cur_title, cur_items
+        if cur_title is None:
+            return
+        name, meta = _split_card_head(cur_title)
+        pill = _head_pills(meta) if meta else ""
+        head_html = _inline(name.replace("**", "").strip())
+        rows = []
+        for it in cur_items:
+            label, body = "", it
+            mm = re.match(r"^([^：:]{1,8})[：:]\s*(.*)$", it)
+            if mm:
+                label, body = mm.group(1), mm.group(2)
+            fg, bg, bar = _event_row_style(label, body)
+            label_html = (
+                f'<strong style="color:{fg}">{html.escape(label)}</strong>　' if label else ""
+            )
+            rows.append(
+                f'<div style="margin:5px 0;padding:7px 10px;background:{bg};border-radius:6px;border-left:3px solid {bar}">'
+                f'<div style="font-size:13px;line-height:1.65;color:{TEXT}">{label_html}{_rich(body)}</div></div>'
+            )
+        cards.append(
+            '<div style="margin:10px 0;padding:10px 12px;border:1px solid #e2e8f0;border-radius:10px;background:#ffffff">'
+            f'<div style="font-size:14px;font-weight:700;color:#0f172a;margin-bottom:6px">{head_html} {pill}</div>'
+            + "".join(rows) + "</div>"
+        )
+        cur_title = None
+        cur_items = []
+
+    for line in lines:
+        if line.startswith("__SUB__"):
+            flush()
+            cur_title = line[len("__SUB__"):].strip()
+        elif cur_title is not None:
+            cur_items.append(_strip_bullet(line) if not line.startswith("__") else line)
+        else:
+            lead.append(line)
+    flush()
+    prefix = _event_outlook(lead) if lead else ""
+    return prefix + "".join(cards)
+
+
 def _numbered_with_policy(items: list[str]) -> str:
     """03 重要大事（含政策）: numbered events + inline policy cards (no standalone heading)."""
     events: list[str] = []
@@ -1847,18 +1937,31 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
     if card:
         parts.append(card)
 
-    # Keep numbered sections in 01..10 order; unnumbered data blocks (市场宽度, 主要指数,
-    # 消息面, 数据质量 ...) stay in their authored order before the numbered columns.
+    # Numbered sections stay 01..09. Drop helper blocks that used to pile up above 01
+    # (政策窗口 / 量能追踪 / 低吸队列). Volume already has a dedicated card under the hero.
+    skip_unnumbered = (
+        "量能追踪", "政策窗口", "低吸后续队列", "低吸机会卡", "技术面",
+        "消息面", "资金流向信号", "主线个股候选", "低吸观察个股",
+    )
     numbered: list[tuple[int, int, str, list[str]]] = []
-    unnumbered: list[tuple[int, str, list[str]]] = []
+    tail_unnumbered: list[tuple[str, list[str]]] = []
     for idx, (name, lines) in enumerate(b.sections):
         m = re.match(r"\s*(\d{1,2})(?!\d)", name)
         if m:
             numbered.append((int(m.group(1)), idx, name, lines))
-        else:
-            unnumbered.append((idx, name, lines))
+            continue
+        title = name.strip()
+        if any(title.startswith(k) or k in title[:12] for k in skip_unnumbered):
+            continue
+        tail_unnumbered.append((name, lines))
     ordered = [(n, l) for _, _, n, l in sorted(numbered, key=lambda x: (x[0], x[1]))]
-    sections = [(n, l) for _, n, l in unnumbered] + ordered
+    sections: list[tuple[str, list[str]]] = []
+    if ordered:
+        sections.append(ordered[0])
+        sections.extend(tail_unnumbered)
+        sections.extend(ordered[1:])
+    else:
+        sections.extend(tail_unnumbered)
 
     def render_section(name: str, lines: list[str]) -> str:
         m_num = re.match(r"\s*(\d{1,2})(?!\d)\s*(.*)$", name)
@@ -1885,10 +1988,13 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
         elif "周度" in title:
             badge = ('<span style="display:inline-block;margin-left:6px;padding:1px 8px;border-radius:999px;'
                      'background:#ecfdf5;color:#0f766e;font-size:11px;font-weight:700;vertical-align:middle">周·布局</span>')
+        elif "事件前瞻" in title:
+            badge = ('<span style="display:inline-block;margin-left:6px;padding:1px 8px;border-radius:999px;'
+                     'background:#fff7ed;color:#c2410c;font-size:11px;font-weight:700;vertical-align:middle">前瞻·辩证</span>')
         title = re.sub(r"\s*[（(][^）)]*[）)]\s*$", "", title).strip()
         out = _section_head(num, title, badge=badge)
         clean = [_strip_bullet(l) for l in lines]
-        if title in ("今日推演", "今日定调"):
+        if title in ("今日推演", "今日定调", "今日复盘"):
             return out + _callout_section(clean)
         if title in ("昨日A股与外盘", "昨日A股与外盘（含隔夜外盘）"):
             return out + _yesterday_and_global(clean)
@@ -1962,10 +2068,11 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
             legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
                       '每条：彩色标题条是结论，下方白底小字是依据。</div>')
             return out + legend + _policy_rows(clean)
-        if title == "事件前瞻":
+        if title == "事件前瞻" or title.startswith("事件前瞻"):
             legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
-                      '今明两日美国/中国等重磅数据与政策事件：时间 · 预期 · 对A股板块的影响 · 验证点。</div>')
-            return out + legend + _bullets(clean, color="#0e7490")
+                      '短窗日历 + 1~4周中长线机会。红=正向受益，绿=反向风险，蓝=辩证胜负手，琥珀=催化内核。</div>')
+            raw_lines = [_strip_bullet(l) if not (l.startswith("__SUB__") or l.startswith("__FORECAST__")) else l for l in lines]
+            return out + legend + _event_outlook(raw_lines)
         if title in ("资金与情绪",):
             return out + _bullets(clean)
         if title == "今日推演":

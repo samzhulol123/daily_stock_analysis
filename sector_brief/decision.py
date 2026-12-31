@@ -167,10 +167,10 @@ def resolve_decision(*,
                 reasons.append("情绪冰点，无强承接")
         if weekly_action in ("不碰", "等回踩"):
             dec = cap_decision(dec, "观望")
-            reasons.append(f"10周度布局：{weekly_action}")
+            reasons.append(f"09周度布局：{weekly_action}")
         if "弱" in str(month_rating or ""):
             dec = cap_decision(dec, "观望")
-            reasons.append("09月线评级弱")
+            reasons.append("08月线评级弱")
 
     # 5) defensive rotation gate: risk-off -> growth cannot add, holders cut
     if defensive_gate:
@@ -262,14 +262,16 @@ DEFENSIVE_ETFS = [
 DEFENSIVE_BOARD_KEYS = ("央企红利", "红利", "高股息", "银行", "煤炭", "电力", "公用事业", "保险", "石油", "油气")
 HIGH_BETA_GROWTH_KEYS = (
     "半导体", "芯片", "光模块", "光通信", "CPO", "通信", "PCB", "消费电子", "算力", "液冷",
-    "服务器", "存储", "机器人", "人形机器人", "自动化设备", "元器件", "元件", "电子",
+    "服务器", "存储", "机器人", "人形机器人", "减速器", "丝杠", "汽车零部件", "自动化设备",
+    "元器件", "元件", "电子",
     "软件", "计算机", "人工智能", "AI", "传媒", "游戏", "军工", "航天", "创新药",
     "新能源", "电池", "光伏", "网络安全", "信创", "华为算力",
 )
 # Hardware rotation is gated separately from domestic software / Huawei compute.
 HARDWARE_GROWTH_KEYS = (
     "半导体", "芯片", "光模块", "光通信", "CPO", "通信", "PCB", "消费电子", "液冷",
-    "服务器", "存储", "机器人", "人形机器人", "自动化设备", "元器件", "元件",
+    "服务器", "存储", "机器人", "人形机器人", "减速器", "丝杠", "汽车零部件", "自动化设备",
+    "元器件", "元件",
     "电池", "光伏", "新能源",
 )
 DOMESTIC_CHAIN_KEYS = (
@@ -279,6 +281,8 @@ DOMESTIC_CHAIN_KEYS = (
 
 # Theme groups used to read capital rotation. Keep software / cyber / Huawei compute
 # as separate groups so a software average cannot hide the actual leader.
+# Robot chain and consumer must also stay split: 人形机器人 / 减速器 / 汽车零部件
+# and 白酒 / 酒店餐饮 / 旅游 / 家电 trade on different catalysts.
 THEME_GROUPS: dict[str, tuple[str, ...]] = {
     "网络安全": ("网络安全", "信息安全", "网安"),
     "信创": ("信创", "国产软件"),
@@ -286,10 +290,10 @@ THEME_GROUPS: dict[str, tuple[str, ...]] = {
     "软件开发": ("软件开发", "IT服务", "软件"),
     "AI应用": ("AI应用", "人工智能", "AIGC", "数据要素", "云计算", "大模型"),
     "传媒游戏": ("传媒", "游戏", "影视", "短剧"),
-    "具身智能/机器人": (
-        "人形机器人", "机器人执行器", "减速器", "丝杠", "灵巧手", "伺服",
-        "自动化设备", "电机", "机器人",
-    ),
+    "减速器/丝杠": ("减速器", "丝杠", "行星滚柱", "滚柱丝杠"),
+    "机器人执行器": ("机器人执行器", "执行器", "伺服", "灵巧手"),
+    "人形机器人": ("人形机器人", "具身智能"),
+    "汽车零部件": ("汽车零部件", "汽车电子", "特斯拉链", "特斯拉概念"),
     "AI硬件/算力": (
         "光模块", "CPO", "光通信", "东数西算", "服务器", "存储", "HBM", "液冷",
         "PCB", "通信设备", "半导体", "AI算力芯片",
@@ -297,12 +301,61 @@ THEME_GROUPS: dict[str, tuple[str, ...]] = {
     "关键金属/铜": (
         "工业金属", "铜概念", "小金属", "稀土", "有色", "铜",
     ),
+    "白酒": ("白酒",),
+    "啤酒/乳业": ("啤酒", "乳业", "乳制品", "非白酒"),
+    "食品加工": ("食品加工", "休闲食品", "食品饮料", "预制菜", "零食"),
+    "酒店餐饮": ("酒店餐饮", "酒店", "餐饮"),
+    "旅游/免税": ("旅游", "免税", "在线旅游", "景区"),
+    "家电": ("白色家电", "黑色家电", "家电"),
+    "零售/电商": ("零售", "电商", "百货", "互联网电商"),
 }
-AI_DOWNSTREAM_GROUPS = ("网络安全", "信创", "软件开发", "AI应用", "具身智能/机器人")
-THEME_MATCH_ORDER = (
-    "网络安全", "信创", "华为算力", "软件开发", "AI应用", "传媒游戏",
-    "具身智能/机器人", "AI硬件/算力", "关键金属/铜",
+AI_DOWNSTREAM_GROUPS = (
+    "网络安全", "信创", "软件开发", "AI应用",
+    "人形机器人", "减速器/丝杠", "机器人执行器",
 )
+ROBOT_CHAIN_GROUPS = ("人形机器人", "减速器/丝杠", "机器人执行器")
+CONSUMER_CHAIN_GROUPS = (
+    "白酒", "啤酒/乳业", "食品加工", "酒店餐饮", "旅游/免税", "家电", "零售/电商",
+)
+THEME_MATCH_ORDER = (
+    "网络安全", "信创", "华为算力",
+    "减速器/丝杠", "机器人执行器", "人形机器人", "汽车零部件",
+    "白酒", "啤酒/乳业", "酒店餐饮", "旅游/免税", "家电", "零售/电商", "食品加工",
+    "软件开发", "AI应用", "传媒游戏",
+    "AI硬件/算力", "关键金属/铜",
+)
+
+# Noise concepts that must never enter 06 / the low-buy queue.
+JUNK_LOWBUY_KEYS = (
+    "涉矿", "方舱", "盾构", "黄酒", "供应链金融", "化债", "钛",
+    "融资融券", "深股通", "沪股通", "昨日涨停", "昨日连板", "机构重仓",
+    "专精特新", "ST股", "壳资源", "预盈", "预增", "高送转",
+)
+LOWBUY_THEME_KEYS = (
+    "半导体", "芯片", "存储", "HBM", "光模块", "CPO", "光通信", "通信设备", "PCB",
+    "消费电子", "软件", "信创", "网络安全", "华为算力", "算力", "AI", "人工智能",
+    "传媒", "游戏", "数据要素", "云计算",
+    "机器人", "人形", "减速器", "丝杠", "执行器", "伺服", "电机", "自动化",
+    "汽车零部件", "汽车电子", "智能驾驶",
+    "电池", "光伏", "储能", "军工", "航天", "卫星", "低空", "创新药", "医疗",
+    "白酒", "啤酒", "乳", "食品", "酒店", "餐饮", "旅游", "免税", "家电", "零售", "电商",
+    "工业金属", "铜", "黄金", "稀土",
+)
+
+
+def is_junk_lowbuy_board(name: str) -> bool:
+    text = name or ""
+    return any(k in text for k in JUNK_LOWBUY_KEYS)
+
+
+def is_lowbuy_theme(name: str) -> bool:
+    """Keep 06 / queue names inside the tracked tech + consumer + copper map."""
+    text = name or ""
+    if not text or is_junk_lowbuy_board(text):
+        return False
+    if theme_group_of(text):
+        return True
+    return any(k in text for k in LOWBUY_THEME_KEYS)
 
 
 def theme_group_of(name: str) -> str:

@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import decision
+
 QUEUE_FILE = "lowbuy_queue.json"
 LIVE = ("等回踩", "等次日确认", "可触发")
 MAX_LIVE = 8
@@ -82,7 +84,7 @@ def seed_from_context(ctx: dict, prev: list[dict] | None = None) -> list[dict]:
     names: list[str] = []
 
     def add(name: str) -> None:
-        if name and name not in names:
+        if name and name not in names and decision.is_lowbuy_theme(name):
             names.append(name)
 
     for item in prev or []:
@@ -95,7 +97,8 @@ def seed_from_context(ctx: dict, prev: list[dict] | None = None) -> list[dict]:
         pct = row.get("pct") or 0
         if pct >= 3 and any(k in name for k in (
             "网络安全", "信创", "国产软件", "华为算力", "软件开发", "IT服务",
-            "白酒", "酒店", "旅游", "工业金属",
+            "人形机器人", "减速器", "丝杠", "执行器", "汽车零部件",
+            "白酒", "酒店", "餐饮", "旅游", "免税", "家电", "工业金属",
         )):
             add(name)
     live = []
@@ -134,6 +137,8 @@ def update_queue(data_dir: Path | str, ctx: dict, body: str = "") -> list[dict]:
     have = {x["board"] for x in rows}
     for name, row in boards.items():
         if name in have or name not in text:
+            continue
+        if not decision.is_lowbuy_theme(name):
             continue
         if "低吸" not in text and "06" not in text:
             break

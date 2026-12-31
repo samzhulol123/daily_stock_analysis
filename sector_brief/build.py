@@ -47,6 +47,7 @@ JUNK_CONCEPT_KEYS = (
     "央国企", "国企改革", "广东板块", "江苏板块", "浙江板块", "山东板块", "上海板块",
     "深圳", "北京板块", "成渝", "自贸区", "一带一路", "参股", "重仓", "预亏", "昨日首板",
     "昨日连板", "昨日涨停", "reits", "转债",
+    "涉矿", "方舱", "盾构", "黄酒", "供应链金融", "化债",
 )
 
 
@@ -58,6 +59,20 @@ REGIONAL_KEYS = ("海南", "深圳", "自贸区", "自贸", "特区", "大湾区
 def is_junk_board(name: str) -> bool:
     lowered = (name or "").lower()
     return any(k.lower() in lowered for k in JUNK_CONCEPT_KEYS)
+
+
+def is_mainboard_code(code: str) -> bool:
+    """User can only trade Shanghai 60 / Shenzhen 000/001/002/003. Drop 300/688."""
+    digits = "".join(ch for ch in str(code or "") if ch.isdigit())[-6:]
+    return digits.startswith(("60", "000", "001", "002", "003"))
+
+
+def filter_mainboard_stocks(rows: list[dict] | None) -> list[dict]:
+    out = []
+    for row in rows or []:
+        if is_mainboard_code(str(row.get("code") or "")):
+            out.append(row)
+    return out
 
 
 def regional_boards(concepts: list[dict], limit: int = 8) -> list[dict]:
@@ -90,7 +105,7 @@ TAG_RULES: dict[str, tuple[list[str], list[str]]] = {
     "政策": (["国常会", "中央政治局", "政治局会议", "中央经济工作会议", "国务院", "人民银行", "央行", "财政部", "证监会",
               "发改委", "工信部", "商务部", "国家能源局", "住建部", "金融监管总局", "国资委",
               "十五五", "两重", "两新", "以旧换新", "专项债", "特别国债", "降准", "降息", "LPR",
-              "稳市机制", "中长期资金", "城市更新", "化债", "征求意见", "印发", "条例", "办法", "细则"], []),
+              "稳市机制", "中长期资金", "消费贷", "贴息", "医保", "出口管制", "关税"], []),
 }
 
 
@@ -139,7 +154,7 @@ def _filter_consumer_stocks(rows: list[dict], techs: dict[str, dict]) -> list[di
     for s in rows or []:
         name = str(s.get("name") or "")
         code = str(s.get("code") or "")
-        if not code or "ST" in name.upper():
+        if not code or "ST" in name.upper() or not is_mainboard_code(code):
             continue
         tech_row = techs.get(code) or techs.get(code[-6:]) or {}
         ret5 = tech_row.get("ret5")
@@ -200,6 +215,9 @@ def _build_consumer_stock_pool(consumers: list[dict], lowbuy_etfs: dict,
     codes = []
     raw_pool: dict[str, list[dict]] = {}
     for nm, cons in zip(names, fetched):
+        if not cons:
+            continue
+        cons = filter_mainboard_stocks(cons)
         if not cons:
             continue
         raw_pool[nm] = cons
@@ -491,6 +509,8 @@ def lead_signal_radar(news: list[dict], industries: list[dict], concepts: list[d
         text = str(it.get("text") or "").strip()
         if not text:
             continue
+        if llm._is_corp_noise(text):
+            continue
         key = text[:32]
         if key in seen:
             continue
@@ -687,19 +707,32 @@ def theme_linkage(industries: list[dict], concepts: list[dict]) -> dict:
         "pct": round(sum(app_pcts) / len(app_pcts), 2) if app_pcts else None,
         "main": round(sum(app_mains), 2) if app_mains else None,
     }
-    robot = groups.get("具身智能/机器人") or {}
+    robot_members = [groups.get(n) or {} for n in decision.ROBOT_CHAIN_GROUPS]
+    robot_pcts = [g.get("pct") for g in robot_members if g.get("pct") is not None]
+    robot_mains = [g.get("main") for g in robot_members if g.get("main") is not None]
+    robot = {
+        "name": "机器人链",
+        "pct": round(sum(robot_pcts) / len(robot_pcts), 2) if robot_pcts else None,
+        "main": round(sum(robot_mains), 2) if robot_mains else None,
+        "members": {n: groups.get(n) for n in decision.ROBOT_CHAIN_GROUPS},
+    }
     hardware = groups.get("AI硬件/算力") or {}
     copper = groups.get("关键金属/铜") or {}
     huawei = groups.get("华为算力") or {}
+    auto_parts = groups.get("汽车零部件") or {}
+    consumer = {n: groups.get(n) for n in decision.CONSUMER_CHAIN_GROUPS}
     down_pcts = [g.get("pct") for g in (app, robot) if g.get("pct") is not None]
     down_mains = [g.get("main") for g in (app, robot) if g.get("main") is not None]
     downstream = {
         "name": "AI下游应用",
         "pct": round(sum(down_pcts) / len(down_pcts), 2) if down_pcts else None,
         "main": round(sum(down_mains), 2) if down_mains else None,
-        "members": ["网络安全", "信创", "软件开发", "AI应用", "具身智能/机器人"],
-        "note": "软件、网安、信创与人形机器人同属 AI 下游应用，不能收成一张软件卡；华为算力单独看，不并进光模块。",
+        "members": ["网络安全", "信创", "软件开发", "AI应用", "人形机器人", "减速器/丝杠", "机器人执行器"],
+        "note": "软件、网安、信创与人形机器人同属 AI 下游应用；减速器/丝杠、机器人执行器、汽车零部件必须分开比较，不能收成一张机器人卡。华为算力单独看，不并进光模块。消费必须拆开白酒/酒店餐饮/旅游免税/家电。",
         "huawei_pct": huawei.get("pct"),
+        "auto_parts_pct": auto_parts.get("pct"),
+        "robot_members": robot.get("members"),
+        "consumer_members": consumer,
     }
     signals = []
     app_pct, hw_pct = app.get("pct"), hardware.get("pct")
@@ -1832,7 +1865,7 @@ def build(options: dict | None = None) -> dict:
             prelim_lb: list[tuple[float, str]] = []
             for r in industries + focus + consumers:
                 nm = r.get("name") or ""
-                if not nm or decision.is_defensive_board(nm):
+                if not nm or decision.is_defensive_board(nm) or not decision.is_lowbuy_theme(nm):
                     continue
                 if _lb_artifact(r) or single_leader_warning(industries + clean_concepts, nm):
                     continue
@@ -1861,6 +1894,7 @@ def build(options: dict | None = None) -> dict:
             prelim = [r for r in industries + focus + consumers
                       if (r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6
                       and not _lb_artifact(r)
+                      and decision.is_lowbuy_theme(r.get("name") or "")
                       and not single_leader_warning(industries + clean_concepts, r.get("name") or "")]
             prelim.sort(key=lambda r: -(r.get("main20") or 0))
             seen_lb = set()
@@ -1873,6 +1907,7 @@ def build(options: dict | None = None) -> dict:
                 names_lb.append(nm)
             with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, max(1, len(names_lb)))) as ex:
                 for nm, cons in zip(names_lb, ex.map(lambda n: tech.fetch_board_constituents(n, limit=10), names_lb)):
+                    cons = filter_mainboard_stocks(cons)
                     if cons:
                         lowbuy_stocks[nm] = cons
         except Exception as exc:  # noqa: BLE001
@@ -1901,6 +1936,7 @@ def build(options: dict | None = None) -> dict:
                 names_ml.append(nm)
             with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, max(1, len(names_ml)))) as ex:
                 for nm, cons in zip(names_ml, ex.map(lambda n: tech.fetch_board_constituents(n, limit=12), names_ml)):
+                    cons = filter_mainboard_stocks(cons)
                     if cons:
                         mainline_stocks[nm] = cons
         except Exception as exc:  # noqa: BLE001
@@ -1921,6 +1957,7 @@ def build(options: dict | None = None) -> dict:
                        if (((r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6)
                            or ((r.get("main") or 0) >= 10 and (r.get("pct5") or 0) <= 12 and _confirmed_reversal(r)))
                        and not _artifact(r)
+                       and decision.is_lowbuy_theme(r.get("name") or "")
                        and not single_leader_warning(industries + clean_concepts, r.get("name") or "")]
             prelim2.sort(key=lambda r: -((r.get("main20") or 0) + (r.get("main") or 0) * 2))
             seen_lb2 = set(lowbuy_stocks.keys())
@@ -1933,6 +1970,7 @@ def build(options: dict | None = None) -> dict:
                 names_lb2.append(nm)
             with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, max(1, len(names_lb2)))) as ex:
                 for nm, cons in zip(names_lb2, ex.map(lambda n: tech.fetch_board_constituents(n, limit=10), names_lb2)):
+                    cons = filter_mainboard_stocks(cons)
                     if cons:
                         lowbuy_stocks[nm] = cons
         except Exception as exc:  # noqa: BLE001
@@ -2136,7 +2174,7 @@ def build(options: dict | None = None) -> dict:
             "focus_concepts": focus,
             "consumer_boards": consumers,
             "lowbuy_candidates": [],
-        }, lowbuy_queue.load_queue(DATA)),
+        }, [x for x in lowbuy_queue.load_queue(DATA) if decision.is_lowbuy_theme(str(x.get("board") or ""))]),
         "consumer_stocks": consumer_stocks,
         "mainline_stocks": mainline_stocks,
         "stock_techs": stock_techs,
@@ -2207,10 +2245,12 @@ def build(options: dict | None = None) -> dict:
         body = llm.inject_data_quality(body, context)
         if session in ("evening", "postmarket"):
             body = llm.enforce_evening_review(body)
-    body = llm.inject_volume_tracker(body, context)
+        body = llm.inject_volume_tracker(body, context)
     if session != "intraday":
         body = llm.inject_policy_watch(body, context)
         body = llm.inject_lowbuy_research(body, context)
+        body = llm.strip_layout_noise(body)
+        body = llm.strip_exact_prices(body)
     # Protect **利好**/**利空** markers (they drive red/green coloring) before capping bold spans.
     body = re.sub(r"\*\*(利好|利空)\*\*", r"__SENT_\1__", body)
     body = llm.limit_bold(body, max_bold=40)

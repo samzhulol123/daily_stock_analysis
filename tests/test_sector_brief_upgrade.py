@@ -96,7 +96,14 @@ def test_theme_groups_link_software_and_robots():
     assert decision.theme_group_of("信创") == "信创"
     assert decision.theme_group_of("国产软件") == "信创"
     assert decision.theme_group_of("华为算力") == "华为算力"
-    assert decision.theme_group_of("人形机器人") == "具身智能/机器人"
+    assert decision.theme_group_of("人形机器人") == "人形机器人"
+    assert decision.theme_group_of("减速器") == "减速器/丝杠"
+    assert decision.theme_group_of("机器人执行器概念") == "机器人执行器"
+    assert decision.theme_group_of("汽车零部件概念") == "汽车零部件"
+    assert decision.theme_group_of("白酒概念") == "白酒"
+    assert decision.theme_group_of("酒店餐饮") == "酒店餐饮"
+    assert decision.theme_group_of("旅游概念") == "旅游/免税"
+    assert decision.theme_group_of("白色家电") == "家电"
     assert decision.theme_group_of("共封装光模块(CPO）") == "AI硬件/算力"
     assert decision.growth_gate_blocks("半导体")
     assert not decision.growth_gate_blocks("网络安全")
@@ -279,6 +286,9 @@ def test_lowbuy_prompt_is_qualitative_not_etf_priced():
     assert "禁止预测具体买卖点位" in llm.SYSTEM_PROMPT
     assert "用可交易的 ETF 做锚" not in llm.SYSTEM_PROMPT
     assert "理想持仓" not in llm.SYSTEM_PROMPT.split("## 06")[1][:800]
+    assert "机器人链必须拆开写" in llm.SYSTEM_PROMPT
+    assert "辩证胜负手" in llm.SYSTEM_PROMPT
+    assert "禁止创业板 300、科创板 688" in llm.SYSTEM_PROMPT
 
 
 def test_lowbuy_queue_keeps_cyber_after_surge():
@@ -329,3 +339,97 @@ def test_inject_lowbuy_research_does_not_duplicate_cards():
     out = llm.inject_lowbuy_research(body, {"lowbuy_research": {"cards": [{"board": "网络安全"}]}})
     assert out == body
     assert "低吸机会卡" not in out
+
+
+def test_policy_watch_drops_corporate_noise_and_stays_inside_04():
+    news = [
+        {"time": "08:00", "source": "test", "text": "贵州燃气签署资产转让框架协议并提供融资担保"},
+        {"time": "08:10", "source": "test", "text": "美国众议院通过芯片出口管制法案，并送交特朗普"},
+    ]
+    watch = policy_watch.build_policy_watch(news, as_of=datetime(2026, 12, 22, 8, 45, tzinfo=CST))
+    blob = " ".join(x.get("text") or "" for x in watch.get("overnight_facts") or [])
+    assert "贵州燃气" not in blob
+    md = policy_watch.watch_markdown(watch)
+    assert "## 政策窗口" not in md
+    body = "# t\n\n## 03 重要大事\n- 宏观\n\n## 04 事件前瞻\n- 日历\n"
+    out = llm.inject_policy_watch(body, {"policy_watch": watch})
+    assert "## 政策窗口" not in out
+    assert out.index("## 04") < out.index("政策窗口｜") or "出口管制" in out
+
+
+def test_email_starts_with_section_01_and_skips_policy_spam():
+    md = (
+        "# A股晚间简报\n\n"
+        "## 量能追踪\n- 重复量能\n\n"
+        "## 政策窗口\n- 贵州燃气资产转让\n\n"
+        "## 01 今日复盘\nhello\n\n"
+        "## 04 事件前瞻\n"
+        "### **消费贷贴息延期**（窗口：1~4周｜优先级：高）\n"
+        "- 催化内核：贴息拉长\n"
+        "- 正向推演：酒店餐饮与旅游免税\n"
+        "- 反向风险：白酒渠道仍弱\n"
+        "- 辩证胜负手：看节后酒店入住\n\n"
+        "## 05 主线博弈\n"
+        "### **软件开发/IT服务（含网络安全、信创）**（状态：共振｜决策：观望）\n"
+        "- 裁决：观望\n"
+    )
+    html = send_email.build_html(md, date="2026-12-31", session_cn="晚间")
+    assert html.index("今日复盘") < html.index("事件前瞻")
+    assert "贵州燃气资产转让" not in html
+    assert "重复量能" not in html
+    assert "催化内核" in html
+    assert "辩证胜负手" in html
+    assert "含网络安全、信创" in html
+    assert "软件开发/IT服务" in html
+
+
+def test_lowbuy_queue_drops_junk_concepts():
+    import lowbuy_queue
+    ctx = {
+        "industries": [],
+        "focus_concepts": [
+            {"name": "网络安全", "pct": 4.8, "pct5": 6.0, "main": 20, "main5": 12, "main20": -10},
+            {"name": "涉矿概念", "pct": 5.2, "pct5": 6.0, "main": 18, "main5": 9, "main20": 3},
+            {"name": "方舱医院", "pct": 4.1, "pct5": 5.0, "main": 11, "main5": 4, "main20": 2},
+            {"name": "减速器", "pct": 3.4, "pct5": 4.0, "main": 9, "main5": 3, "main20": 1},
+        ],
+        "consumer_boards": [
+            {"name": "黄酒概念", "pct": 3.8, "main": 6, "main5": 2, "main20": 1},
+            {"name": "白酒概念", "pct": 3.2, "main": 8, "main5": 3, "main20": 2},
+        ],
+        "lowbuy_candidates": [
+            {"name": "供应链金融"},
+            {"name": "汽车零部件概念"},
+        ],
+    }
+    rows = lowbuy_queue.seed_from_context(ctx, [{"board": "盾构机", "status": "等回踩"}])
+    names = {r["board"] for r in rows}
+    assert "网络安全" in names
+    assert "减速器" in names
+    assert "汽车零部件概念" in names
+    assert "白酒概念" in names
+    assert "涉矿概念" not in names
+    assert "方舱医院" not in names
+    assert "黄酒概念" not in names
+    assert "供应链金融" not in names
+    assert "盾构机" not in names
+    assert not decision.is_lowbuy_theme("涉矿概念")
+    assert decision.is_lowbuy_theme("人形机器人")
+
+
+def test_mainboard_filter_drops_chinext_and_star():
+    assert build.is_mainboard_code("600519")
+    assert build.is_mainboard_code("002050")
+    assert not build.is_mainboard_code("300750")
+    assert not build.is_mainboard_code("688981")
+    pool = llm._mainboard_pool({
+        "白酒": [{"code": "600519", "name": "茅台"}, {"code": "300750", "name": "宁德"}],
+    })
+    assert [x["code"] for x in pool["白酒"]] == ["600519"]
+
+
+def test_card_head_keeps_nested_board_name():
+    name, meta = send_email._split_card_head("软件开发/IT服务（含网络安全、信创）（状态：共振｜决策：观望）")
+    assert name == "软件开发/IT服务（含网络安全、信创）"
+    assert "状态：共振" in meta
+    assert "决策：观望" in meta
