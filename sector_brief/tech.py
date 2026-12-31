@@ -259,6 +259,59 @@ def _resolve_codes(names: list[str], mapping_kind: str) -> dict[str, str]:
 
 
 _CONS_CACHE: dict[str, list[dict]] = {}
+_TENCENT_BOARD_CODES: dict[str, str] = {}
+
+
+def _tencent_board_code(name: str) -> str:
+    """Resolve a Tencent industry/concept board code (pt...) by brief board name."""
+    global _TENCENT_BOARD_CODES
+    if not _TENCENT_BOARD_CODES:
+        try:
+            rows = sources.fetch_industries() + sources.fetch_concepts()
+        except Exception:  # noqa: BLE001
+            rows = []
+        _TENCENT_BOARD_CODES = {
+            str(r.get("name") or ""): str(r.get("code") or "")
+            for r in rows if r.get("name") and r.get("code")
+        }
+    return _TENCENT_BOARD_CODES.get(name) or ""
+
+
+def _tencent_constituents(name: str, limit: int) -> list[dict]:
+    """Fallback constituents from Tencent board rank; works when 10jqka SSL is blocked."""
+    code = _tencent_board_code(name)
+    if not code:
+        return []
+    q = (
+        "https://proxy.finance.qq.com/cgi/cgi-bin/rank/hs/getBoardRankList?"
+        f"board_code={code}&sort_type=PriceRatio&direct=down&offset=0&count={max(limit, 15)}"
+    )
+    try:
+        data = sources.get_json(q, timeout=12)
+    except Exception:  # noqa: BLE001
+        return []
+    rows = []
+    for item in ((data.get("data") or {}).get("rank_list") or []):
+        raw = str(item.get("code") or "")
+        digits = raw[-6:] if len(raw) >= 6 else raw
+        if not digits.isdigit():
+            continue
+        try:
+            pct = float(item.get("zdf")) if item.get("zdf") not in (None, "", "-") else None
+        except (TypeError, ValueError):
+            pct = None
+        rows.append({
+            "code": digits,
+            "name": str(item.get("name") or ""),
+            "pct": pct,
+            "turnover": item.get("hsl") or "",
+            "volume_ratio": item.get("lb") or "",
+            "amount": item.get("turnover") or "",
+            "float_mv": item.get("ltsz") or "",
+        })
+        if len(rows) >= limit:
+            break
+    return rows
 
 
 def _ths_detail_url(name: str) -> str | None:
@@ -281,7 +334,12 @@ def fetch_board_constituents(name: str, limit: int = 12) -> list[dict]:
     as published by the page. Used only for 08 低吸布局 observation names.
     """
     if name in _CONS_CACHE:
-        return _CONS_CACHE[name]
+        return _CONS_CACHE[name][:limit]
+    # Tencent board rank is the stable path on hosts where 10jqka/akshare SSL fails.
+    tencent_rows = _tencent_constituents(name, max(limit, 15))
+    if tencent_rows:
+        _CONS_CACHE[name] = tencent_rows
+        return tencent_rows[:limit]
     url = _ths_detail_url(name)
     if not url:
         _CONS_CACHE[name] = []
@@ -312,8 +370,10 @@ def fetch_board_constituents(name: str, limit: int = 12) -> list[dict]:
                 })
             except ValueError:
                 continue
-    _CONS_CACHE[name] = rows[:limit]
-    return _CONS_CACHE[name]
+    if not rows:
+        rows = _tencent_constituents(name, max(limit, 15))
+    _CONS_CACHE[name] = rows
+    return rows[:limit]
 
 
 def attach_technicals(industries: list[dict], concepts: list[dict],

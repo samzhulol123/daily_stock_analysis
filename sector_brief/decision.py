@@ -267,6 +267,38 @@ HIGH_BETA_GROWTH_KEYS = (
     "新能源", "电池", "光伏",
 )
 
+# Theme groups used to read capital rotation. Software and humanoid robots are both
+# downstream AI applications; hardware/CPO is the upstream capex chain.
+THEME_GROUPS: dict[str, tuple[str, ...]] = {
+    "AI应用/软件": (
+        "软件开发", "IT服务", "AI应用", "人工智能", "AIGC", "国产软件", "信创",
+        "网络安全", "传媒", "游戏", "软件", "云计算", "数据要素",
+    ),
+    "具身智能/机器人": (
+        "人形机器人", "机器人执行器", "减速器", "丝杠", "灵巧手", "伺服",
+        "自动化设备", "电机", "机器人",
+    ),
+    "AI硬件/算力": (
+        "光模块", "CPO", "光通信", "算力", "服务器", "存储", "HBM", "液冷",
+        "PCB", "通信设备", "半导体",
+    ),
+    "关键金属/铜": (
+        "工业金属", "铜概念", "小金属", "稀土", "有色", "铜",
+    ),
+}
+AI_DOWNSTREAM_GROUPS = ("AI应用/软件", "具身智能/机器人")
+
+
+def theme_group_of(name: str) -> str:
+    """Return the first matching theme group, preferring more specific keys."""
+    text = name or ""
+    # Hardware keys such as 通信设备 must win over the shorter 软件/铜 matches.
+    order = ("AI硬件/算力", "具身智能/机器人", "AI应用/软件", "关键金属/铜")
+    for group in order:
+        if any(k in text for k in THEME_GROUPS[group]):
+            return group
+    return ""
+
 
 def is_defensive_board(name: str) -> bool:
     return any(k in (name or "") for k in DEFENSIVE_BOARD_KEYS)

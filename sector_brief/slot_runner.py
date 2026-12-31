@@ -1,27 +1,17 @@
-"""Slot runner for the three daily briefs.
+"""Clock-driven slot runner for the daily briefs.
 
-GitHub `schedule` triggers on shared runners arrive late or get dropped (observed:
-an 08:45 CST cron arriving at 14:12 CST, an evening cron arriving 02:26 next day).
-The workflow schedules early anchor + on-time triggers for each slot.
+GitHub `schedule` on this fork is often delayed by hours or dropped. This script
+does not trust the cron payload: every invocation reads Beijing time, picks the
+latest due-but-unsent slot, sends it, and records the slot in sent_slots.json.
 
-This script:
-- skips weekends / A-share holidays (akshare calendar, with weekday fallback)
-- skips if the same day+session was already sent (data/sector_brief/sent_slots.json)
-- if triggered early, waits until the exact Beijing target minute
-- if triggered late, it does NOT skip: it re-maps the session by current Beijing time
-  (before 11:30 -> premarket, before 14:45 -> midday, after 14:45 -> evening) and
-  sends. A late trigger after the close only produces the one evening brief (today's
-  review + tomorrow's watch points); the "what to do at the open" list belongs to the
-  next morning's premarket brief, so there is no separate postmarket forecast mail.
-- an evening trigger that slips past midnight still sends yesterday's evening brief
-  when yesterday was a trading day and its evening slot was not sent
-- runs main.py with the resolved session
-
-Usage: python slot_runner.py premarket|midday|evening
+Usage:
+  python slot_runner.py auto
+  python slot_runner.py            # same as auto
 """
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -33,20 +23,27 @@ ROOT = Path(__file__).resolve().parent
 DATA = (ROOT.parent / "data" / "sector_brief") if (ROOT.parent / ".github").exists() else (ROOT / "data")
 SENT_STATE = DATA / "sent_slots.json"
 
-# Intended slot -> (target hour, minute) in Beijing time. Late triggers are re-mapped
-# by wall clock rather than skipped, so any delay still delivers a sensible brief.
-# Intraday: one flash per hour through the ~4 trading hours (10:15 / 11:15 / 13:15 / 14:15).
-SLOTS = {
-    "premarket": (8, 45),
-    "intraday1": (10, 15),
-    "intraday2": (11, 15),
-    "midday": (12, 45),
-    "intraday3": (13, 15),
-    "intraday4": (14, 15),
-    "evening": (22, 0),
-}
+# name, target hour, target minute, window start minute-of-day, window end (exclusive)
+SLOTS = (
+    ("premarket", 8, 45, 8 * 60 + 30, 9 * 60 + 25),
+    ("intraday1", 10, 15, 10 * 60 + 15, 11 * 60 + 15),
+    ("intraday2", 11, 15, 11 * 60 + 15, 12 * 60 + 45),
+    ("midday", 12, 45, 12 * 60 + 45, 13 * 60 + 15),
+    ("intraday3", 13, 15, 13 * 60 + 15, 14 * 60 + 15),
+    ("intraday4", 14, 15, 14 * 60 + 15, 15 * 60 + 5),
+    ("evening", 22, 0, 21 * 60 + 50, 24 * 60),
+)
+SLOT_NAMES = tuple(s[0] for s in SLOTS)
 INTRADAY_SLOTS = ("intraday1", "intraday2", "intraday3", "intraday4")
-EARLY_MIN = 45                    # anchors may be up to 45 minutes early; wait for target
+SESSION_OF = {
+    "premarket": "premarket",
+    "midday": "midday",
+    "evening": "evening",
+    "intraday1": "intraday",
+    "intraday2": "intraday",
+    "intraday3": "intraday",
+    "intraday4": "intraday",
+}
 
 
 def _now() -> datetime:
@@ -55,6 +52,10 @@ def _now() -> datetime:
 
 def _stamp() -> str:
     return _now().strftime("%H:%M:%S")
+
+
+def _minute_of(now: datetime) -> int:
+    return now.hour * 60 + now.minute
 
 
 def _load_sent() -> dict:
@@ -89,21 +90,58 @@ def _is_trading_day(now: datetime) -> tuple[bool, str]:
     return True, "calendar empty, assume trading day"
 
 
-def _session_by_clock(now: datetime) -> str:
-    """Map the current Beijing clock to the session a report should carry.
+def slot_by_name(name: str) -> tuple | None:
+    for row in SLOTS:
+        if row[0] == name:
+            return row
+    return None
 
-    Three fixed briefs: premarket (08:45) / midday (12:45) / evening (22:00).
-    A late trigger that lands after the close (>=14:45) maps to evening: that one
-    brief does today's review + tomorrow's watch points, and only the next morning's
-    premarket brief gives "what to do at the open" — so a late midday/premarket
-    trigger never sends an extra "postmarket forecast" mail on top of evening.
-    """
-    minute = now.hour * 60 + now.minute
-    if minute < 11 * 60 + 30:
-        return "premarket"
-    if minute < 14 * 60 + 45:
-        return "midday"
-    return "evening"
+
+def in_window(name: str, now: datetime) -> bool:
+    row = slot_by_name(name)
+    if not row:
+        return False
+    minute = _minute_of(now)
+    return row[3] <= minute < row[4]
+
+
+def due_slots(now: datetime, sent_today: list[str] | None = None) -> list[str]:
+    """Slots whose window has opened and that have not been sent yet."""
+    sent_today = sent_today or []
+    minute = _minute_of(now)
+    out = []
+    for name, _hh, _mm, start, end in SLOTS:
+        if start <= minute < end and name not in sent_today:
+            out.append(name)
+    return out
+
+
+def latest_due_slot(now: datetime, sent_today: list[str] | None = None) -> str | None:
+    due = due_slots(now, sent_today)
+    return due[-1] if due else None
+
+
+def expired_unsent(now: datetime, sent_today: list[str] | None = None) -> list[str]:
+    """Slots whose window has already closed today and were never sent."""
+    sent_today = sent_today or []
+    minute = _minute_of(now)
+    out = []
+    for name, _hh, _mm, _start, end in SLOTS:
+        if minute >= end and name not in sent_today:
+            out.append(name)
+    return out
+
+
+def evening_catchup_day(now: datetime, sent: dict, yesterday_trading: bool) -> str | None:
+    """If we are before the open and yesterday's evening was missed, return that date."""
+    minute = _minute_of(now)
+    if minute >= 8 * 60 + 30:
+        return None
+    yday = now - timedelta(days=1)
+    y_key = yday.strftime("%Y-%m-%d")
+    if yesterday_trading and "evening" not in (sent.get(y_key) or []):
+        return y_key
+    return None
 
 
 def _sleep_until(target: datetime) -> None:
@@ -116,78 +154,100 @@ def _sleep_until(target: datetime) -> None:
             print(f"[slot] {_stamp()} waiting {left - 120:.0f}s for target", flush=True)
 
 
-def main() -> int:
-    if len(sys.argv) < 2 or sys.argv[1] not in SLOTS:
-        print("usage: python slot_runner.py premarket|intraday1..4|midday|evening")
-        return 2
-    intended = sys.argv[1]
-    is_intraday = intended in INTRADAY_SLOTS
-    hh, mm = SLOTS[intended]
-    now = _now()
-    day = now.strftime("%Y-%m-%d")
-    target = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-    sent = _load_sent()
-
-    # Early-morning catch-up: an evening trigger that slips past midnight still belongs
-    # to yesterday's evening slot when yesterday was a trading day and it was not sent.
-    minute = now.hour * 60 + now.minute
-    if intended == "evening" and minute < 8 * 60 + 30:
-        yday = now - timedelta(days=1)
-        y_key = yday.strftime("%Y-%m-%d")
-        y_trading, _ = _is_trading_day(yday.replace(hour=10))
-        if y_trading and "evening" not in (sent.get(y_key) or []):
-            print(f"[slot] {_stamp()} early-morning catch-up: sending yesterday evening ({y_key})", flush=True)
-            result = subprocess.run([sys.executable, "main.py", "--mode", "llm", "--session", "evening"])
-            print(f"[slot] {_stamp()} evening({y_key}) exit={result.returncode}", flush=True)
-            if result.returncode == 0:
-                _mark_sent(y_key, "evening")
-            return result.returncode
-
-    trading, why = _is_trading_day(now)
-    print(f"[slot] {now.strftime('%Y-%m-%d %H:%M:%S')} CST intended={intended} "
-          f"trading={trading} ({why})", flush=True)
-    if not trading:
-        print("[slot] non-trading day, skip", flush=True)
-        return 0
-
-    offset_min = (now - target).total_seconds() / 60
-    if offset_min < -EARLY_MIN:
-        print(f"[slot] triggered {-offset_min:.0f} min before {intended} target, skip", flush=True)
-        return 0
-
-    # Intraday flash is time-sensitive: if the trigger arrives too late (>30 min), skip it
-    # instead of sending a stale "盘前/午盘" body under an intraday title.
-    if is_intraday and offset_min > 30:
-        print(f"[slot] {intended} arrived {offset_min:.0f} min late -> skip (intraday is time-sensitive)", flush=True)
-        return 0
-
-    # Resolve the session to send: inside the slot's window use intended; if late,
-    # re-map by current Beijing time so a delayed trigger still sends a usable brief.
-    session = "intraday" if is_intraday else intended
-    if not is_intraday and offset_min > 40:
-        mapped = _session_by_clock(now)
-        if mapped != intended:
-            print(f"[slot] {intended} trigger arrived {offset_min:.0f} min late -> re-map to {mapped}", flush=True)
-        session = mapped
-
-    sent_key = intended if is_intraday else session
-    if sent_key in (sent.get(day) or []):
-        print(f"[slot] {sent_key} already sent today, skip", flush=True)
-        return 0
-
-    if offset_min < 0:
-        print(f"[slot] early by {-offset_min:.0f} min, waiting until {hh:02d}:{mm:02d} CST", flush=True)
-        _sleep_until(target)
-
-    print(f"[slot] {_stamp()} run {session} ({intended})", flush=True)
-    cmd = [sys.executable, "main.py", "--mode", "llm", "--session", session]
-    if is_intraday:
-        cmd += ["--slot", intended]
+def _run_main(session: str, slot: str = "") -> int:
+    mode = os.environ.get("BRIEF_MODE") or "llm"
+    cmd = [sys.executable, "main.py", "--mode", mode, "--session", session]
+    if slot:
+        cmd += ["--slot", slot]
+    if str(os.environ.get("BRIEF_NO_EMAIL") or "").lower() == "true":
+        cmd.append("--no-email")
+    print(f"[slot] {_stamp()} run {' '.join(cmd[1:])}", flush=True)
     result = subprocess.run(cmd)
-    print(f"[slot] {_stamp()} {session}({intended}) exit={result.returncode}", flush=True)
-    if result.returncode == 0:
-        _mark_sent(day, sent_key)
+    print(f"[slot] {_stamp()} {session}({slot or session}) exit={result.returncode}", flush=True)
     return result.returncode
+
+
+def resolve_auto(now: datetime | None = None, sent: dict | None = None,
+                 trading: bool | None = None, yesterday_trading: bool | None = None) -> dict:
+    """Pure resolver used by tests: decide catch-up / send / skip without side effects."""
+    now = now or _now()
+    sent = sent if sent is not None else _load_sent()
+    day = now.strftime("%Y-%m-%d")
+    if yesterday_trading is None:
+        yday = (now - timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
+        yesterday_trading, _ = _is_trading_day(yday)
+    catch = evening_catchup_day(now, sent, bool(yesterday_trading))
+    if catch:
+        return {"action": "catchup_evening", "day": catch, "slot": "evening"}
+    if trading is None:
+        trading, _ = _is_trading_day(now)
+    if not trading:
+        return {"action": "skip", "reason": "non-trading day", "day": day}
+    sent_today = list(sent.get(day) or [])
+    expired = expired_unsent(now, sent_today)
+    slot = latest_due_slot(now, sent_today)
+    if not slot:
+        return {"action": "skip", "reason": "no due slot", "day": day, "expired": expired}
+    return {"action": "send", "day": day, "slot": slot, "expired": expired}
+
+
+def main() -> int:
+    arg = (sys.argv[1] if len(sys.argv) > 1 else "auto").strip().lower()
+    if arg not in ("auto", "") and arg not in SLOT_NAMES:
+        print("usage: python slot_runner.py auto|premarket|intraday1..4|midday|evening")
+        return 2
+
+    now = _now()
+    sent = _load_sent()
+    print(f"[slot] {now.strftime('%Y-%m-%d %H:%M:%S')} CST arg={arg or 'auto'}", flush=True)
+
+    # Manual override still allowed for a forced session, but schedule uses auto.
+    if arg in SLOT_NAMES:
+        decision = {"action": "send", "day": now.strftime("%Y-%m-%d"), "slot": arg, "expired": []}
+        trading, why = _is_trading_day(now)
+        if arg == "evening" and _minute_of(now) < 8 * 60 + 30:
+            yday = now - timedelta(days=1)
+            y_trading, _ = _is_trading_day(yday.replace(hour=10))
+            catch = evening_catchup_day(now, sent, y_trading)
+            if catch:
+                decision = {"action": "catchup_evening", "day": catch, "slot": "evening"}
+        elif not trading:
+            print(f"[slot] non-trading day ({why}), skip", flush=True)
+            return 0
+    else:
+        decision = resolve_auto(now, sent)
+
+    if decision["action"] == "skip":
+        print(f"[slot] skip: {decision.get('reason')}", flush=True)
+        for name in decision.get("expired") or []:
+            _mark_sent(decision["day"], name)
+        return 0
+
+    day = decision["day"]
+    slot = decision["slot"]
+    if decision["action"] != "catchup_evening":
+        if slot in (_load_sent().get(day) or []):
+            print(f"[slot] {slot} already sent today, skip", flush=True)
+            return 0
+        row = slot_by_name(slot)
+        if row and arg in ("auto", ""):
+            target = now.replace(hour=row[1], minute=row[2], second=0, microsecond=0)
+            if _now() < target:
+                print(f"[slot] early, waiting until {row[1]:02d}:{row[2]:02d} CST", flush=True)
+                _sleep_until(target)
+
+    session = SESSION_OF[slot]
+    code = _run_main(session, slot if slot in INTRADAY_SLOTS else "")
+    if code == 0:
+        _mark_sent(day, slot)
+        if decision["action"] != "catchup_evening":
+            for name in decision.get("expired") or []:
+                _mark_sent(day, name)
+            # Earlier windows that closed while this run was waiting should not fire later.
+            for name in expired_unsent(_now(), _load_sent().get(day) or []):
+                if name != slot:
+                    _mark_sent(day, name)
+    return code
 
 
 if __name__ == "__main__":

@@ -235,6 +235,73 @@ def _structured_lowbuy(ctx: dict) -> list[dict]:
     return rows
 
 
+def _theme_group_snap(ctx: dict) -> dict:
+    linkage = ctx.get("theme_linkage") or {}
+    groups = linkage.get("groups") or {}
+    out = {}
+    for name, row in groups.items():
+        if not isinstance(row, dict):
+            continue
+        out[name] = {"pct": row.get("pct"), "main": row.get("main"),
+                     "leader_pct": row.get("leader_pct"),
+                     "leaders": [x.get("name") for x in (row.get("leaders") or [])[:3]]}
+    return out
+
+
+def _radar_calls(ctx: dict) -> list[dict]:
+    out = []
+    tariff = ctx.get("tariff_radar") or {}
+    if tariff.get("active"):
+        boards = [x.get("name") for x in ((tariff.get("boards") or {}).get("leaders") or []) if x.get("name")]
+        out.append({
+            "kind": "tariff",
+            "state": tariff.get("state"),
+            "boards": boards or ["工业金属", "铜概念", "有色金属"],
+            "text": ((tariff.get("hits") or [{}])[0] or {}).get("text", "")[:120],
+        })
+    for it in ctx.get("lead_radar") or []:
+        if it.get("priced_in"):
+            continue
+        if (it.get("score") or 0) < 5:
+            continue
+        out.append({
+            "kind": it.get("kind") or "lead",
+            "state": "未计价",
+            "boards": it.get("boards") or [],
+            "text": str(it.get("text") or "")[:120],
+        })
+        if len(out) >= 6:
+            break
+    return out
+
+
+def _mentioned_themes(body: str, ctx: dict) -> list[str]:
+    text = _plain(body)
+    hits = []
+    for group, keys in _decision.THEME_GROUPS.items():
+        if group in text or any(k in text for k in keys):
+            hits.append(group)
+    one = _parse_one_liner(body)
+    for group in _decision.THEME_GROUPS:
+        if group not in hits and any(k in one for k in _decision.THEME_GROUPS[group]):
+            hits.append(group)
+    return hits
+
+
+def _group_actual(board_map: dict, group: str) -> dict:
+    keys = _decision.THEME_GROUPS.get(group) or ()
+    members = [r for name, r in board_map.items() if any(k in name for k in keys)]
+    pcts = [float(r["pct"]) for r in members if r.get("pct") is not None]
+    leader = max(members, key=lambda r: r.get("pct") or -999) if members else {}
+    return {
+        "group": group,
+        "pct": round(sum(pcts) / len(pcts), 2) if pcts else None,
+        "leader": leader.get("name"),
+        "leader_pct": round(float(leader["pct"]), 2) if leader.get("pct") is not None else None,
+        "n": len(members),
+    }
+
+
 def save_prediction(data_dir: Path, title_date: str, session: str, board_date: str,
                     body: str, ctx: dict) -> None:
     """Parse and store one brief's calls. Deduplicated by (board_date, session).
@@ -282,6 +349,9 @@ def save_prediction(data_dir: Path, title_date: str, session: str, board_date: s
         "regime_phase": regime.get("phase"),
         # keep the raw 07 section text so evaluation can parse the invalid/reduce list
         "ideal_invalid_raw": sections.get("07", "")[:4000],
+        "theme_groups": _theme_group_snap(ctx),
+        "radar_calls": _radar_calls(ctx),
+        "mentioned": _mentioned_themes(body, ctx),
     }
     preds = _load(data_dir, PREDICTIONS_FILE, [])
     preds = [p for p in preds if p.get("id") != record["id"]]
@@ -457,6 +527,50 @@ def evaluate_pending(data_dir: Path, snapshot_date: str, today: dict, history: l
             })
         if inv_out:
             rec["ideal_invalid"] = inv_out
+        group_actual = []
+        missed = []
+        mentioned = set(pred.get("mentioned") or [])
+        one = str(pred.get("one_liner") or "")
+        ml_boards = " ".join(str(m.get("board") or "") for m in (pred.get("mainline") or []))
+        lb_boards = " ".join(str(m.get("board") or "") for m in (pred.get("lowbuy") or []))
+        said = one + ml_boards + lb_boards
+        for group in _decision.THEME_GROUPS:
+            actual = _group_actual(board_map, group)
+            group_actual.append(actual)
+            surged = (actual.get("pct") or 0) >= 3 or (actual.get("leader_pct") or 0) >= 4
+            named = group in mentioned or any(k in said for k in (_decision.THEME_GROUPS.get(group) or ()))
+            if surged and not named:
+                missed.append({
+                    "group": group,
+                    "pct": actual.get("pct"),
+                    "leader": actual.get("leader"),
+                    "leader_pct": actual.get("leader_pct"),
+                    "note": f"上期未点到{group}，次日组涨幅 {actual.get('pct')}%，领涨 {actual.get('leader')} {actual.get('leader_pct')}%",
+                })
+        if group_actual:
+            rec["group_actual"] = group_actual
+        if missed:
+            rec["missed_groups"] = missed
+        radar_out = []
+        bench_1d = (bench_h or {}).get("pct_1d")
+        if bench_1d is None:
+            bench_1d = (rec.get("benchmark") or {}).get("上证指数")
+        for call in pred.get("radar_calls") or []:
+            boards = call.get("boards") or []
+            pcts = []
+            for bn in boards:
+                row = board_map.get(bn)
+                if row and row.get("pct") is not None:
+                    pcts.append(float(row["pct"]))
+            avg = round(sum(pcts) / len(pcts), 2) if pcts else None
+            excess = round(avg - float(bench_1d), 2) if avg is not None and bench_1d is not None else None
+            radar_out.append({
+                "kind": call.get("kind"), "state": call.get("state"),
+                "boards": boards, "avg_pct": avg, "excess": excess,
+                "hit": bool(avg is not None and avg > 0),
+            })
+        if radar_out:
+            rec["radar_outcomes"] = radar_out
         log.append(rec)
         new_records.append(rec)
     if new_records:
@@ -618,6 +732,36 @@ def compute_stats(log: list[dict], window: int = 24) -> dict:
         # 换方向成本：昨日 06 的低吸方向次日表现 vs 今日新推方向，用来提示"不要因为
         # 昨天提示的没涨就换方向"。只在有相邻两期记录时才有值。
         "direction_switch": _direction_switch(recent),
+        "group_miss_counts": _group_miss_counts(recent),
+        "radar_next_day": _radar_stats(recent),
+    }
+
+
+def _group_miss_counts(recent: list[dict]) -> dict:
+    counts: dict[str, int] = {}
+    for rec in recent:
+        for miss in rec.get("missed_groups") or []:
+            g = miss.get("group") or ""
+            if g:
+                counts[g] = counts.get(g, 0) + 1
+    return counts
+
+
+def _radar_stats(recent: list[dict]) -> dict | None:
+    hits, excesses = [], []
+    for rec in recent:
+        for row in rec.get("radar_outcomes") or []:
+            if row.get("avg_pct") is None:
+                continue
+            hits.append(1 if row.get("hit") else 0)
+            if row.get("excess") is not None:
+                excesses.append(float(row["excess"]))
+    if not hits:
+        return None
+    return {
+        "n": len(hits),
+        "win_rate": round(sum(hits) / len(hits) * 100, 1),
+        "avg_excess": round(sum(excesses) / len(excesses), 2) if excesses else None,
     }
 
 

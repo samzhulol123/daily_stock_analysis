@@ -33,6 +33,8 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 - 两条线都要覆盖：至少 1 条科技观察点、1 条消费观察点；哪条强、哪条弱、资金从哪条切到哪条要写清。
 - 区域/政策主题（数据里的 `regional_boards`：海南自贸区、深圳特区、深圳国资改革、粤港澳自贸区、雄安、自贸区等）经常在一两天内成为最强主线，**不能忽略**：每天扫一遍 regional_boards，涨幅居前或主力明显流入的要在 01/02 点出主题与催化，若连续放量可进入 05 主线或 04 事件前瞻跟踪；只做主题层面，不点名个股。
 - **大模型/AI应用/传媒**是 2026 年的高频主线（软件、IT服务、AI应用、AIGC、Sora、ChatGPT、DeepSeek、智谱AI、Kimi概念、豆包概念、传媒、影视、游戏、数据要素、云计算）：每天必须检查它们当日的涨幅、主力资金与 ETF（软件ETF 159899/159036、传媒ETF 512980、游戏ETF 159869、人工智能ETF 159819 等），隔夜 Anthropic/其他大模型美股与港股大模型（腾讯/阿里/百度/快手/商汤/范式智能/恒生科技/**MiniMax-W(00100)/智谱(02513)/深演智能/滴普/明略/地平线**）的异动要映射到这些 A 股方向；即使 20 日资金仍为负，只要今日主力大幅转正（>=10亿）或涨幅居前，或隔夜大模型龙头涨跌>5%且 A 股对应板块 20 日超跌，也要在 06 低吸作为"资金反转/催化未计价"观察候选列出（触发前只观察）。
+- **软件与机器人同属 AI 下游应用（硬规则）**：数据里的 `theme_linkage` 把「AI应用/软件」和「具身智能/机器人」放在同一上级组「AI下游应用」。机器人不能只归为硬件/制造。遇到 AI 模型、AI 应用催化或软件领涨，必须检查机器人/具身智能是否同步，并用 `theme_linkage.groups` 与 `signals` 的数字说明是同步还是分化；若出现「AI硬件→AI应用」轮动信号，01/05 必须写清资金从光模块/算力切向软件和机器人。
+- **关税/关键矿产前置雷达**：盘前/盘中先看 `tariff_radar`。命中精炼铜、铜关税、Section 232、关键矿产、行政令签署时，必须对照 COMEX 铜与 A 股工业金属/铜概念，标明「未计价 / 海外已抢跑·A股待映射 / 已抢跑」，并推演受益与承压板块；不要等商品价格涨完才反应。
 - **主线侧重与纯度（硬规则）**：产品只跟踪两条线——**大科技为第一侧重，消费/内需为第二线**；大科技内部再分半导体、存储/HBM、半导体设备、PCB/覆铜板、光通信/CPO、通信设备、消费电子、软件/AI应用、人形机器人/执行器、商业航天/军工电子、创新药/医疗器械等子分支，**按子分支分别跟踪和比较**（各自涨幅/主力今日5日20日/上涨家数/技术位/ETF），不要笼统写"科技强"。
   - 05 主线必须来自**大科技子分支**（数据里 `mainline_rank` 的 `kind=大科技子分支` 且 `tier=主线候选`），或消费/内需里真正走强的方向。
   - **电力、小金属、银行、煤炭、航运、钢铁、公用事业等 AI 附属或纯轮动板块，即使涨幅/资金居前，也不是主线**，不得放进 05 主线卡；只能作为 08 大宗与资源 或 01/02 的轮动观察一句话带过。
@@ -55,7 +57,7 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 2. 主线状态：用涨幅、5日涨幅、主力今日/5日/20日资金交叉判定趋势（价、量、资金同向且5日为正）、修复（钱先到、价未确认）、脉冲（单日大涨、5日资金弱）、退潮（价跌钱出、晋级失败）；标共振/分歧，写领涨是否集中（用"1只个股横跨N个细分"表述，不点名个股），一只票带整个板块=质量打折。
    不点名个股：全文不出现任何个股名称或代码（龙头股、领涨股、涨停股、公告主体都不点名）；需要提及时写"1只半导体设备股""2家高位连板公司""某光伏公司"；政策/公告类用"某XX公司"或行业+事件。个股名称只在确实无法绕开时保留行业+事件描述。
 3. 情绪周期：用涨停/跌停家数、最高连板、连板梯队（top_streaks）、2板及以上晋级率（promotion）、昨日涨停今日溢价（yesterday_premium，正=打板赚钱，负=打板亏钱）、红盘率（yesterday_red_rate）、再涨停率（yesterday_limit_up_rate）、涨停家数行业分布（zt_by_industry：钱往哪个行业打板，比涨幅榜更早反映情绪），定位冰点/启动/发酵/高潮/退潮哪一档，并写切换阈值。
-4. 量能与风格：两市成交额、环比是补量还是缩量（缩量=存量博弈、轮动快、持续性差、容错低）；大小盘（上证50/沪深300 vs 中证1000）谁占优；指数与个股背离是权重护盘还是个股活跃。
+4. 量能与风格：必须引用 `volume_tracker` 的实际量能、较昨日同期增减、15分钟区间同比、加速度（放量加速/放量减速/缩量加速/缩量减速）和全天预估；不要用半日量去比昨日全天。缩量=存量博弈、轮动快、持续性差、容错低。大小盘（上证50/沪深300 vs 中证1000）谁占优；指数与个股背离是权重护盘还是个股活跃。
 5. 题材内部对冲：同一大方向里的强分支与弱分支（如硬件强/AI软件弱、设备强/应用弱），资金在内部怎么切。
 6. 机会与风险：下一日的承接位、可能高低切方向、拥挤度高的方向警惕兑现。
 7. 双视角：分别写一句"短线视角（龙头/情绪/次日）"和"波段视角（趋势/位置/仓位）"，像操盘手自言自语，直白不堆术语。
@@ -278,7 +280,7 @@ SYSTEM_PROMPT = """你是拥有10年A股策略经验的盘前/盘中/盘后研�
 **用可交易的 ETF 做锚**：数据里的 `lowbuy_etfs` 已为每个候选板块配了一个散户常买的代表 ETF（代码 + 名称 + 现价 + 5/20/60日线 + 布林上下轨 + 20日高低点 + 量比 + 5/20日涨幅），写法要求：
 - 每个板块开头先点出 ETF 代码与名称（以 `lowbuy_etfs` 实际给出的代码为准，如"半导体设备（半导体ETF 512480）"；**不得推荐 588 开头的科创 ETF**），**用 ETF 的价格写位置、触发、失效、空间**，不要再写"板块指数 2173 / 1960"这种用户无法跟踪的指数点位；
 - 价格写两到三位小数（ETF 净值价，如 0.83），支撑/压力用 ETF 的 5日线、20日线、60日线、布林上下轨、20日低/高点这些真实价位；
-- 若该板块没有匹配 ETF，就用"ETF 回踩20日线不破 / 放量站上20日线"这类可看均线的条件，或直接写"暂无匹配ETF，省略价位"。
+- 若该板块没有匹配 ETF：消费方向必须改用 `consumer_stocks` / `lowbuy_stocks` 里的个股写触发/失效/空间，格式为「代码 名称（现价 X，20日线 Y，量比 Z）观察/触发，跌破 Y 或 20日低点失效」，每条 1~2 只，并写明「观察参考，不构成买卖建议」。止损用个股 20日线 / 20日低点 / 约 -5%，不要编造 ETF 代码与价位，也不要把「暂无匹配ETF，省略价位」当作低吸结论。科技方向仍优先 ETF。
 1~2个板块，板块名加粗，写法要求**像说人话**、不要堆指标名与英文，一个板块最多点2个技术数字。
 - 每个板块可以点出1~2只**板块内代表个股/观察标的**：优先采用【个股观察 PK 结果】与 `lowbuy_stocks`，写明「观察参考，不构成买卖建议」；个股只在 05 主线卡的「个股观察」与 06 低吸的「观察标的」出现，其他栏目仍不点名。
 格式：
@@ -396,7 +398,7 @@ def build_system_prompt(ctx: dict) -> str:
     # Inject a concrete session reminder so the model does not write "昨日" for a mid/post session.
     reminder = {
         "premarket": f"【本次为盘前简报】盘面数据是 {board} 收盘（上一交易日），今天还没开盘，主线写昨日，推演写今天开盘后；标题日期 {date}。**盘前是唯一给可执行买卖计划的时段**：以 `portfolio` 账本为准，01 的「操作清单」只翻译账本的持仓延续、调仓与挂单，最多 3 条；不要清空未止损的持仓。06 低吸只放还能买/等触发的方向，已跌破20日线或触发失效的交给 07 账本。国家队代理与外资观点必须写进 02，但只能通过「价格/资金是否确认」进入 06，不能因机构喊多直接加仓。",
-        "midday": f"【本次为午盘简报】现在是 {ctx.get('brief_time')}，上午已收盘；盘面数据是今日上午的半日数据（board_date={board}）。所有栏目一律写\"今日上午\"的数据与主线（不要写\"昨日\"）；01 的「今日推演」先判定早盘计划/挂单兑现、未兑现、失效，再写下午推演；01 的「操作清单」必须写成\"**下午操作**\"——以 `portfolio` 账本为准，写清下午是否需要调仓、是否继续持有、挂单是否触发，最多 3 条，不能只写\"暂停/观察\"；07 由系统账本生成；标题日期 {date}。注意：amount_change 今日成交额只是半日量，按半日口径说（如\"上午成交额约X亿，按上午节奏推测全天\"），不要写\"较昨日缩量X%\"。",
+        "midday": f"【本次为午盘简报】现在是 {ctx.get('brief_time')}，上午已收盘；盘面数据是今日上午的半日数据（board_date={board}）。所有栏目一律写\"今日上午\"的数据与主线（不要写\"昨日\"）；01 的「今日推演」先判定早盘计划/挂单兑现、未兑现、失效，再写下午推演；01 的「操作清单」必须写成\"**下午操作**\"——以 `portfolio` 账本为准，写清下午是否需要调仓、是否继续持有、挂单是否触发，最多 3 条，不能只写\"暂停/观察\"；07 由系统账本生成；标题日期 {date}。量能必须引用 `volume_tracker`：截至当前实际量能、较昨日同期增减、本区间同比、加速度标签、预估全天及较昨日全天增减；不要用半日量去比昨日全天。",
         "postmarket": f"【本次为收盘简报】现在是 {ctx.get('brief_time')}，今日已收盘；盘面数据是今日完整数据（board_date={board}）。**收盘简报只做'今日复盘'，不做'明日动作预报'**：所有栏目写\"今日\"的主线、资金与复盘结论；01 的「今日推演」只写\"今日为什么这样走 + 明日关键观察点（不写操作指令）\"，**操作清单只保留'今日已执行的动作/收盘后需记住的失效位'，不要写'明天开盘买什么卖什么'**（明日操作由次日 08:45 盘前简报给）；06/07 给\"今日收盘后的观察清单与失效价\"即可；标题日期 {date}。",
         "evening": f"【本次为晚间简报】现在是 {ctx.get('brief_time')}，今日已收盘；盘面数据是今日完整数据（board_date={board}）。**晚间简报只做'复盘 + 盘前预案要素'，不做'明早操作预报'**：所有栏目写\"今日\"的主线与数据；01 的「今日推演」只写\"今日复盘 + 明日可能的三个情景与关键观察点（只写'看什么'不写'买什么卖什么'）\"，**不要写'明日开盘后要做的动作'——那是次日 08:45 盘前简报的职责**；06/07 写\"收盘后的观察清单与失效价\"即可，不写\"明早开盘买/卖\"；标题日期 {date}。此时美股尚未开盘或刚开盘：美股指数可能是上一交易日收盘值、期货是实时盘前，必须按数据时间如实写，不要写成\"隔夜收盘\"或编造美股盘中涨跌；亚太写\"今日收盘\"。",
         "intraday": f"【本次为盘中快报（每小时）】现在是 {ctx.get('brief_time')}（盘中 {ctx.get('slot_cn') or ''}），盘面为盘中实时数据（board_date={board}）。角色是盯盘助手，不是研究员：对照 morning_plan，只报这一小时的增量。模板 5 块：一句话 / 对照计划 / 盘面变化 / 新消息 / 接下来盯。≤700字，不要写 02~10，不要另开一套买卖清单。国家队代理只报有没有突然放量；外资观点只报这一小时新增的，不能因机构观点临时改计划。",
@@ -729,6 +731,7 @@ def sanitize_context(ctx: dict) -> dict:
         "indices_style": _style_block(ctx),
         "market": market,
         "amount_change": ctx.get("amount_change"),  # 两市成交额及环比（有历史快照时才有）
+        "volume_tracker": ctx.get("volume_tracker") or {},
         "top_streaks": ((ctx.get("market") or {}).get("top_streaks") or [])[:8],
         "zt_by_industry": ((ctx.get("market") or {}).get("zt_by_industry") or [])[:8],
         "promotion": (ctx.get("market") or {}).get("promotion"),
@@ -758,6 +761,9 @@ def sanitize_context(ctx: dict) -> dict:
         "data_quality": ctx.get("data_quality") or {},
         "overseas_policy_shock": ctx.get("overseas_policy_shock") or {},
         "lead_radar": ctx.get("lead_radar") or [],
+        "theme_linkage": ctx.get("theme_linkage") or {},
+        "tariff_radar": ctx.get("tariff_radar") or {},
+        "consumer_stocks": ctx.get("consumer_stocks") or {},
         "morning_plan": ctx.get("morning_plan") or {},
         "last_tape": ctx.get("last_tape") or {},
         "cache_hit": bool(ctx.get("cache_hit")),
@@ -1061,6 +1067,7 @@ RETRO_PROMPT = """你是复盘研究员（第1轮·并行角色之一）。只�
 【一、上一期预测兑现情况】
 - 逐条对照 retro.evaluated：主线的 决策（加仓/观望/减仓）与次日实际涨跌是否一致；低吸板块 ETF 次日/3日/5日/10日涨跌、是否跌破20日线；观察个股次日涨跌与相对指数超额
 - 点名兑现最典型的1条与偏差最大的1条，带具体数字
+- 必须对照 retro.evaluated 里的 missed_groups（上期未提示却大涨的主题组）和 radar_outcomes（关税/未计价雷达次日是否兑现）；漏了软件/机器人/铜这类主题要直说，并写成今天的修正
 
 【二、系统性偏差诊断】
 - 结合 retro.stats：加仓/观望/减仓哪类胜率高/低；低吸次日与 3/5/10 日胜率、均值与对沪深300超额（lowbuy_excess_*）；低吸按决策分组（lowbuy_by_decision）与按防御级别分组（lowbuy_by_defensive_level）的差异；个股相对指数超额；给出最可能的原因（如高估延续性、追高、忽视事件风险、低吸过早等）。波段低吸按 5~10 个交易日持有周期评估，不要只看次日。
@@ -1213,7 +1220,7 @@ REVISE_PROMPT = """你是简报主笔的修订助手。根据事实核对清单�
 硬约束：
 - 只输出修正后的完整简报 Markdown（含标题行与 01~10），不要输出解释、不要输出核对清单
 - 修正数字/个股以原始数据 JSON 为准；无法确认的数字改为保守表述或删除
-- 05/06 个股必须与【个股观察 PK 结果】及候选池一致；06 价位必须用 ETF 价位
+- 05/06 个股必须与【个股观察 PK 结果】及候选池一致；06 有匹配 ETF 时价位必须用 ETF 价位，消费方向无 ETF 时必须用 consumer_stocks 个股价位，不得写“暂无匹配ETF，省略价位”
 - 06 每块必须保留/补齐「持仓应对」；已跌破20日线或触发失效的，必须写明减仓/止损价位与比例，禁止用"暂停/再谈"代替动作
 - 保持 01 今日推演仍在最前面；格式与加粗规则不变，01 里必须包含**操作清单**"""
 
@@ -1693,7 +1700,7 @@ INTRADAY_SYSTEM = """你是盘中盯盘助手，不是盘前研究员。读者�
 # A股盘中快报 · YYYY-MM-DD HH:MM
 **一句话**：≤30字，这一小时最重要的变化（谁拉、谁砸、量能）。
 **对照计划**：逐条对照 morning_plan 的操作清单/主线/低吸，以及 portfolio 的持仓与挂单。写「触发 / 未触发 / 失效」。没触发就写「按原计划」。
-**盘面变化**：3~4 条，必须对比 last_tape（上一小时或开盘基准）；写板块涨跌和主力，不复述早盘已经说过的背景。若国家队代理突然放量（量比>=1.5），写一句托底还是出货；若组合挂单触发或持仓止损，写清成交与动作。
+**盘面变化**：3~4 条，必须对比 last_tape（上一小时或开盘基准）；写板块涨跌和主力，不复述早盘已经说过的背景。量能必须引用 volume_tracker 的实际量能、较昨日同期、区间加速度。若国家队代理突然放量（量比>=1.5），写一句托底还是出货；若组合挂单触发或持仓止损，写清成交与动作。若 tariff_radar.active 或 theme_linkage.signals 有新增，各写一句。
 **新消息**：只写这一小时新出现的 lead_radar / foreign_views / 新闻。实质催化或传闻待证实必须标明；传闻不能当事实；外资观点只写"机构观点"，不能因它临时改计划。没有新消息就写「无新增催化」。
 **接下来盯**：到下一小时或收盘前看什么（价、量、消息），不另开一套买卖清单。
 
@@ -1705,7 +1712,8 @@ def _slim_intraday_context(ctx: dict) -> dict:
     full = sanitize_context(ctx)
     keys = (
         "date", "session", "session_cn", "slot", "slot_cn", "brief_time", "board_date",
-        "indices", "market", "amount_change", "top_streaks", "zt_by_industry",
+        "indices", "market", "amount_change", "volume_tracker", "theme_linkage", "tariff_radar",
+        "top_streaks", "zt_by_industry",
         "industries_top", "industries_bottom", "industries_main_in", "industries_main_out",
         "focus_concepts", "mainline_rank", "team_volume", "national_team",
         "foreign_views", "market_regime", "defensive_flow", "lead_radar", "news", "major_events",
@@ -2060,6 +2068,10 @@ def _factcheck_payload(ctx: dict) -> str:
         "date": full.get("date"), "board_date": full.get("board_date"),
         "indices": full.get("indices"), "market": full.get("market"),
         "amount_change": full.get("amount_change"),
+        "volume_tracker": full.get("volume_tracker"),
+        "theme_linkage": full.get("theme_linkage"),
+        "tariff_radar": full.get("tariff_radar"),
+        "consumer_stocks": full.get("consumer_stocks"),
         "industries_top": full.get("industries_top"), "industries_bottom": full.get("industries_bottom"),
         "industries_main_in": full.get("industries_main_in"), "industries_main_out": full.get("industries_main_out"),
         "focus_concepts": full.get("focus_concepts"),
@@ -2293,6 +2305,21 @@ def inject_watchlist(body: str, ctx: dict) -> str:
     07 ideal-holdings ledger remains.
     """
     return body
+
+
+def inject_volume_tracker(body: str, ctx: dict) -> str:
+    """Insert the deterministic 量能追踪 block so LLM wording cannot drop the numbers."""
+    import market_volume
+    block = market_volume.tracker_markdown((ctx or {}).get("volume_tracker") or {})
+    if not body:
+        return block
+    if "## 量能追踪" in body:
+        return body
+    m = re.search(r"^#\s+.*$", body, flags=re.M)
+    if m:
+        at = m.end()
+        return body[:at] + "\n\n" + block + body[at:].lstrip("\n")
+    return block + "\n" + body
 
 
 def inject_data_quality(body: str, ctx: dict) -> str:
@@ -2534,6 +2561,13 @@ def _template_intraday(ctx: dict) -> str:
         "",
         "**盘面变化**：",
     ]
+    vt = ctx.get("volume_tracker") or {}
+    if vt.get("ok"):
+        lines.append(
+            f"- 量能：截至{vt.get('as_of')} {vt.get('actual_yi')}亿，较昨日同期"
+            f"{(vt.get('delta_yi') or 0):+.1f}亿（{(vt.get('delta_pct') or 0):+.2f}%），"
+            f"{vt.get('accel_label') or ''}，预估全天{vt.get('projected_full_yi')}亿"
+        )
     prev_top = {r.get("name"): r for r in (last.get("top") or [])}
     for r in inds[:4]:
         prev = prev_top.get(r.get("name")) or {}
@@ -2594,6 +2628,32 @@ def template_report(ctx: dict) -> str:
         parts.append(f"涨停 {m.get('zt')} / 跌停 {m.get('dt')}，最高 {m.get('height')} 板")
     if parts:
         lines += ["## 市场宽度", "；".join(parts), ""]
+    vt = ctx.get("volume_tracker") or {}
+    if vt.get("ok"):
+        import market_volume
+        lines += [market_volume.tracker_markdown(vt), ""]
+    linkage = ctx.get("theme_linkage") or {}
+    if linkage.get("signals"):
+        lines.append("## 主题联动")
+        for sig in linkage.get("signals") or []:
+            lines.append(f"- {sig.get('text')}")
+        lines.append("")
+    tariff = ctx.get("tariff_radar") or {}
+    if tariff.get("active"):
+        lines += ["## 关税雷达",
+                  f"- 状态：{tariff.get('state')}｜COMEX铜 {(tariff.get('comex_copper') or {}).get('pct')}%｜"
+                  f"A股铜/有色组 {(tariff.get('boards') or {}).get('pct')}%",
+                  ""]
+    cstocks = ctx.get("consumer_stocks") or {}
+    if cstocks:
+        lines.append("## 消费低吸个股池（观察参考）")
+        for board, rows in list(cstocks.items())[:6]:
+            seg = "；".join(
+                f"{r.get('code')} {r.get('name')}（现价{r.get('close')}，20日线{r.get('ma20')}，量比{r.get('volume_ratio')}）"
+                for r in rows[:3]
+            )
+            lines.append(f"- {board}：{seg}")
+        lines.append("")
     dq = ctx.get("data_quality") or {}
     if dq and dq.get("missing"):
         lines += [f"## 数据质量（{dq.get('level')}，完整度 {dq.get('score')}%）",

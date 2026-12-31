@@ -45,7 +45,8 @@ def main() -> int:
     try:
         html_body = send_email.build_html(result["report"], date=result["date"],
                                           board_date=result.get("board_date", ""),
-                                          session_cn=result.get("session_cn", "盘前"))
+                                          session_cn=result.get("session_cn", "盘前"),
+                                          volume_tracker=result.get("volume_tracker"))
         with open(html_path, "w", encoding="utf-8") as fh:
             fh.write(html_body)
         print(f"[preview] {html_path}")
@@ -71,7 +72,8 @@ def main() -> int:
     try:
         send_email.send(cfg, subject, result["report"],
                         date=result["date"], board_date=result.get("board_date", ""),
-                        session_cn=result.get("session_cn", "盘前"))
+                        session_cn=result.get("session_cn", "盘前"),
+                        volume_tracker=result.get("volume_tracker"))
         print("[email] sent to", cfg.get("email_receivers"))
         send_ok = True
     except Exception as exc:  # noqa: BLE001

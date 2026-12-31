@@ -10,6 +10,7 @@ from pathlib import Path
 import config
 import decision
 import llm
+import market_volume
 import portfolio
 import retro
 import sources
@@ -77,10 +78,11 @@ TAG_RULES: dict[str, tuple[list[str], list[str]]] = {
     "金融": (["降准", "降息", "LPR", "MLF", "逆回购", "银行板块", "券商板块", "保险板块", "资本市场", "证监会", "央行", "汇率中间价"], []),
     "医药": (["创新药", "医药", "医疗", "集采", "医保", "临床", "CXO", "生物制药", "疫苗", "医疗器械"], ["医药股权", "医药零售"]),
     "军工": (["军工", "国防军工", "航天", "卫星", "低空经济", "飞行汽车", "无人机", "大飞机", "C919", "商业航天"], ["国防投资", "国防部"]),
-    "黄金/资源": (["黄金", "贵金属", "稀土", "铜价", "锂价", "原油", "煤炭", "有色", "铁矿", "碳酸锂"], []),
+    "黄金/资源": (["黄金", "贵金属", "稀土", "铜价", "锂价", "原油", "煤炭", "有色", "铁矿", "碳酸锂", "精炼铜", "铜关税"], []),
+    "关税/关键矿产": (["精炼铜", "铜关税", "Section 232", "232调查", "关键矿产", "行政令", "加征关税", "对华关税"], []),
     "新能源": (["光伏", "锂电", "储能", "固态电池", "风电", "新能源车", "充电桩", "虚拟电厂", "新型能源体系"], []),
     "地产": (["房地产", "楼市", "住房", "房企", "房贷", "保障房", "城市更新"], ["房地产投资诈骗"]),
-    "宏观/外盘": (["美联储", "美股", "纳指", "道指", "美债", "美元指数", "日经", "欧洲央行", "关税", "贸易", "G20", "非农", "CPI", "GDP"], []),
+    "宏观/外盘": (["美联储", "美股", "纳指", "道指", "美债", "美元指数", "日经", "欧洲央行", "关税", "贸易", "G20", "非农", "CPI", "GDP", "签署"], []),
     "政策": (["国常会", "中央政治局", "政治局会议", "中央经济工作会议", "国务院", "人民银行", "央行", "财政部", "证监会",
               "发改委", "工信部", "商务部", "国家能源局", "住建部", "金融监管总局", "国资委",
               "十五五", "两重", "两新", "以旧换新", "专项债", "特别国债", "降准", "降息", "LPR",
@@ -110,6 +112,103 @@ def consumer_boards(industries: list[dict], concepts: list[dict]) -> list[dict]:
         seen.add(name)
         out.append({k: row.get(k) for k in ("name", "pct", "pct5", "pct20", "main", "main5", "main20", "up", "total", "leader") if k in row})
     return out[:20]
+
+
+def _parse_mv_yi(raw) -> float | None:
+    text = str(raw or "").replace(",", "").strip()
+    if not text or text in ("--", "-"):
+        return None
+    try:
+        if text.endswith("亿"):
+            return float(text[:-1])
+        if text.endswith("万"):
+            return float(text[:-1]) / 10000.0
+        val = float(text)
+        return val / 1e8 if val > 10000 else val
+    except (TypeError, ValueError):
+        return None
+
+
+def _filter_consumer_stocks(rows: list[dict], techs: dict[str, dict]) -> list[dict]:
+    """Drop ST / chase names; keep out-of-band market-cap names at the back."""
+    preferred, watch = [], []
+    for s in rows or []:
+        name = str(s.get("name") or "")
+        code = str(s.get("code") or "")
+        if not code or "ST" in name.upper():
+            continue
+        tech_row = techs.get(code) or techs.get(code[-6:]) or {}
+        ret5 = tech_row.get("ret5")
+        if ret5 is not None and ret5 > 25:
+            continue
+        vr = tech_row.get("vol_ratio")
+        if vr is None:
+            try:
+                vr = float(s.get("volume_ratio")) if s.get("volume_ratio") not in (None, "", "--") else None
+            except (TypeError, ValueError):
+                vr = None
+        item = {
+            "code": code,
+            "name": name,
+            "pct": s.get("pct"),
+            "volume_ratio": vr,
+            "float_mv": s.get("float_mv"),
+            "close": tech_row.get("close"),
+            "ma20": tech_row.get("ma20"),
+            "low20": tech_row.get("low20"),
+            "high20": tech_row.get("high20"),
+            "ret5": ret5,
+            "drawdown_20": tech_row.get("drawdown_20"),
+        }
+        mv = _parse_mv_yi(s.get("float_mv"))
+        if mv is not None:
+            item["float_mv_yi"] = round(mv, 1)
+        if mv is not None and not (30 <= mv <= 800):
+            item["mv_watch"] = True
+            watch.append(item)
+        else:
+            preferred.append(item)
+    preferred.sort(key=lambda r: (-(r.get("ret5") or 0) if (r.get("ret5") or 0) < 12 else 0, -(r.get("volume_ratio") or 0)))
+    return (preferred + watch)[:15]
+
+
+def _build_consumer_stock_pool(consumers: list[dict], lowbuy_etfs: dict,
+                               board_rows: list[dict]) -> tuple[dict[str, list[dict]], dict[str, dict]]:
+    """Fetch constituents for consumer boards that need a stock-level low-buy anchor."""
+    names: list[str] = []
+    ranked = sorted(consumers or [], key=lambda r: (-(r.get("main") or 0), -(r.get("pct") or 0)))
+    for r in ranked:
+        nm = r.get("name") or ""
+        if not nm or nm in names:
+            continue
+        pullback = (r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6
+        reversal = (r.get("main") or 0) > 0 or (r.get("pct") or 0) >= 1.0
+        no_etf = nm not in (lowbuy_etfs or {})
+        if pullback or reversal or no_etf:
+            names.append(nm)
+        if len(names) >= 6:
+            break
+    pool: dict[str, list[dict]] = {}
+    if not names:
+        return pool, {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(names))) as ex:
+        fetched = list(ex.map(lambda n: tech.fetch_board_constituents(n, limit=15), names))
+    codes = []
+    raw_pool: dict[str, list[dict]] = {}
+    for nm, cons in zip(names, fetched):
+        if not cons:
+            continue
+        raw_pool[nm] = cons
+        for s in cons:
+            c = str(s.get("code") or "")
+            if c and c not in codes:
+                codes.append(c)
+    techs = sources.fetch_stock_technicals(codes[:90]) if codes else {}
+    for nm, cons in raw_pool.items():
+        filtered = _filter_consumer_stocks(cons, techs)
+        if filtered:
+            pool[nm] = filtered
+    return pool, techs
 
 
 # The three commodity buckets the user wants every day (石油 / 黄金 / 锂电资源);
@@ -379,7 +478,8 @@ def lead_signal_radar(news: list[dict], industries: list[dict], concepts: list[d
     rows = (industries or []) + (concepts or [])
     names = [r.get("name") for r in rows if r.get("name")]
     kws_strong = ("国补", "补贴", "以旧换新", "设备更新", "出口管制", "实体清单", "法案", "细则", "招标",
-                  "中标", "订单", "涨价", "提价", "降准", "降息", "立项", "规划", "政策", "试点")
+                  "中标", "订单", "涨价", "提价", "降准", "降息", "立项", "规划", "政策", "试点",
+                  "关税", "加征", "行政令", "Section 232", "关键矿产", "精炼铜")
     kws_rumor = ("传闻", "小作文", "据传", "知情人士", "消息人士", "或将", "有望", "预计将", "传闻称")
     out = []
     seen = set()
@@ -534,6 +634,158 @@ def overseas_policy_shock(news: list[dict], industries: list[dict], concepts: li
                  "「国产替代利好」是中期叙事，不是次日交易。判断顺序：①冲击是否超预期/是否已提前反应 "
                  "②海外链（费半/英伟达/ASML）跌了多少、A股是否已提前 ③国产链是否出现「跌一天就被资金抢」的逆势承接 "
                  "④不要因为「长期利好国产替代」就在下跌当天低吸。"),
+    }
+
+
+def _group_members(rows: list[dict], keys: tuple[str, ...]) -> list[dict]:
+    seen, out = set(), []
+    for r in rows:
+        nm = r.get("name") or ""
+        if not nm or nm in seen:
+            continue
+        if any(k in nm for k in keys):
+            seen.add(nm)
+            out.append(r)
+    return out
+
+
+def _group_snapshot(name: str, members: list[dict]) -> dict:
+    if not members:
+        return {"name": name, "n": 0, "pct": None, "main": None, "up_ratio": None,
+                "leaders": [], "laggards": []}
+    pcts = [r.get("pct") for r in members if r.get("pct") is not None]
+    mains = [r.get("main") for r in members if r.get("main") is not None]
+    ups = sum((r.get("up") or 0) for r in members)
+    totals = sum((r.get("total") or 0) for r in members)
+    ranked = sorted(members, key=lambda r: -(r.get("pct") or 0))
+    return {
+        "name": name,
+        "n": len(members),
+        "pct": round(sum(pcts) / len(pcts), 2) if pcts else None,
+        "main": round(sum(mains), 2) if mains else None,
+        "up_ratio": round(ups / totals * 100, 1) if totals else None,
+        "leaders": [{"name": r.get("name"), "pct": r.get("pct"), "main": r.get("main")} for r in ranked[:3]],
+        "laggards": [{"name": r.get("name"), "pct": r.get("pct")} for r in ranked[-2:]],
+        "leader_pct": ranked[0].get("pct") if ranked else None,
+    }
+
+
+def theme_linkage(industries: list[dict], concepts: list[dict]) -> dict:
+    """Score AI application / robot / hardware / copper groups and rotation signals."""
+    rows = (industries or []) + (concepts or [])
+    groups = {}
+    for gname, keys in decision.THEME_GROUPS.items():
+        groups[gname] = _group_snapshot(gname, _group_members(rows, keys))
+    app = groups.get("AI应用/软件") or {}
+    robot = groups.get("具身智能/机器人") or {}
+    hardware = groups.get("AI硬件/算力") or {}
+    copper = groups.get("关键金属/铜") or {}
+    down_pcts = [g.get("pct") for g in (app, robot) if g.get("pct") is not None]
+    down_mains = [g.get("main") for g in (app, robot) if g.get("main") is not None]
+    downstream = {
+        "name": "AI下游应用",
+        "pct": round(sum(down_pcts) / len(down_pcts), 2) if down_pcts else None,
+        "main": round(sum(down_mains), 2) if down_mains else None,
+        "members": ["AI应用/软件", "具身智能/机器人"],
+        "note": "软件与人形机器人同属 AI 下游应用 beta，不能只把机器人当成硬件制造。",
+    }
+    signals = []
+    app_pct, hw_pct = app.get("pct"), hardware.get("pct")
+    if app_pct is not None and hw_pct is not None:
+        gap = round(app_pct - hw_pct, 2)
+        if gap >= 1.5 and (app.get("main") or 0) > 0:
+            signals.append({
+                "kind": "AI硬件→AI应用",
+                "gap": gap,
+                "text": f"AI应用组 {app_pct:+.2f}% 强于硬件组 {hw_pct:+.2f}%（差 {gap:.2f}pct），资金从高资本开支硬件切向下游软件/应用。",
+            })
+        elif gap <= -1.5 and (hardware.get("main") or 0) > 0:
+            signals.append({
+                "kind": "AI应用→AI硬件",
+                "gap": gap,
+                "text": f"AI硬件组 {hw_pct:+.2f}% 强于应用组 {app_pct:+.2f}%（差 {-gap:.2f}pct），资金回流上游算力/光模块。",
+            })
+    sw, rb = app.get("pct"), robot.get("pct")
+    if sw is not None and rb is not None:
+        if sw >= 2 and rb < 0.6:
+            signals.append({
+                "kind": "软件强/机器人未跟",
+                "text": f"软件/AI应用组 {sw:+.2f}%，机器人组仅 {rb:+.2f}%，同属下游应用但尚未同步，需核对机器人是否补涨或资金分流。",
+            })
+        elif rb >= 2 and sw < 0.6:
+            signals.append({
+                "kind": "机器人强/软件未跟",
+                "text": f"机器人组 {rb:+.2f}%，软件/AI应用组仅 {sw:+.2f}%，应用链内部仍分化。",
+            })
+        elif sw >= 1.5 and rb >= 1.5:
+            signals.append({
+                "kind": "AI下游同步走强",
+                "text": f"软件组 {sw:+.2f}% 与机器人组 {rb:+.2f}% 同步走强，按 AI 下游应用共振处理。",
+            })
+    return {
+        "groups": groups,
+        "downstream": downstream,
+        "copper": copper,
+        "signals": signals,
+    }
+
+
+def _copper_future(global_markets: dict | None) -> dict:
+    for row in (global_markets or {}).get("futures") or []:
+        if "铜" in str(row.get("name") or "") or str(row.get("symbol") or "") == "hf_HG":
+            return row
+    return {}
+
+
+def tariff_radar(news: list[dict], industries: list[dict], concepts: list[dict],
+                 global_markets: dict | None = None) -> dict:
+    """Pre-emptive tariff / critical-minerals radar for copper and related A-share boards."""
+    kws = ("精炼铜", "铜关税", "铜", "关税", "加征", "签署", "行政令",
+           "Section 232", "232调查", "关键矿产", "稀土", "出口管制", "制裁")
+    metal_kws = ("精炼铜", "铜关税", "铜", "关键矿产", "稀土", "Section 232", "232")
+    hits = []
+    seen = set()
+    for it in news or []:
+        text = str(it.get("text") or "")
+        if not text or not any(k in text for k in kws):
+            continue
+        if not any(k in text for k in metal_kws + ("关税", "加征", "行政令", "签署")):
+            continue
+        # Require a metal/tariff pair so generic 签署/制裁 headlines do not flood the radar.
+        metal = any(k in text for k in metal_kws)
+        tariff = any(k in text for k in ("关税", "加征", "行政令", "Section 232", "232调查", "签署"))
+        if not (metal and (tariff or "铜" in text or "稀土" in text or "关键矿产" in text)):
+            continue
+        key = text[:36]
+        if key in seen:
+            continue
+        seen.add(key)
+        hits.append({"time": it.get("time"), "source": it.get("source"), "text": text[:200]})
+        if len(hits) >= 6:
+            break
+    rows = (industries or []) + (concepts or [])
+    boards = _group_members(rows, decision.THEME_GROUPS["关键金属/铜"])
+    snap = _group_snapshot("关键金属/铜", boards)
+    fut = _copper_future(global_markets)
+    a_pct = snap.get("pct")
+    fut_pct = fut.get("pct")
+    if not hits:
+        state = "无新关税催化"
+    elif a_pct is not None and a_pct >= 3:
+        state = "已抢跑"
+    elif fut_pct is not None and fut_pct >= 1.5 and (a_pct is None or a_pct < 3):
+        state = "海外已抢跑·A股待映射"
+    else:
+        state = "未计价"
+    return {
+        "active": bool(hits),
+        "hits": hits,
+        "state": state,
+        "boards": snap,
+        "comex_copper": {"name": fut.get("name"), "price": fut.get("price"), "pct": fut_pct} if fut else {},
+        "chain": "行政令/232/关键矿产 → COMEX铜 → A股工业金属/铜概念/有色",
+        "note": ("关税新闻刚出且 A 股铜/有色未涨=未计价；COMEX 已大涨而 A 股未动=海外已抢跑、A股待映射；"
+                 "A 股板块已大涨=已抢跑，只写防兑现。"),
     }
 
 
@@ -1180,7 +1432,11 @@ def sanitize_stock_names(body: str, context: dict) -> str:
     parts = re.split(r"(?m)^(?=##\s)", body)
     cleaned = []
     for part in parts:
-        is_lowbuy = part.startswith(("## 05", "## 06", "## 07")) or "低吸布局" in part[:24] or "主线博弈" in part[:24] or "理想持仓" in part[:24]
+        is_lowbuy = (
+            part.startswith(("## 05", "## 06", "## 07"))
+            or "低吸布局" in part[:24] or "主线博弈" in part[:24] or "理想持仓" in part[:24]
+            or "消费低吸个股池" in part[:24]
+        )
         if is_lowbuy:
             cleaned.append(part)
             continue
@@ -1267,6 +1523,8 @@ def build(options: dict | None = None) -> dict:
             since=fetch_since, policy_since=policy_since, fast=(session == "intraday"))
     if session != "intraday":
         jobs["style"] = lambda: sources.fetch_index_pct_history(6)
+    jobs["volume"] = lambda: market_volume.fetch_market_volume_tracker(
+        as_of=brief_time, session=session)
 
     fetched = _run_jobs(jobs)
     industries = fetched.get("industries") if isinstance(fetched.get("industries"), list) else []
@@ -1277,7 +1535,7 @@ def build(options: dict | None = None) -> dict:
     for key, label in (("industries", "industries"), ("concepts", "concepts"),
                        ("indices", "indices"), ("market", "market"), ("news", "news"),
                        ("global", "global"), ("team", "team volume"), ("style", "style"),
-                       ("defensive", "defensive anchors")):
+                       ("defensive", "defensive anchors"), ("volume", "volume tracker")):
         val = fetched.get(key)
         if isinstance(val, Exception):
             errors.append(f"{label}: {val}")
@@ -1444,6 +1702,27 @@ def build(options: dict | None = None) -> dict:
             "prev_yi": round(amt_prev / 1e8),
             "change_pct": round((amt_today / amt_prev - 1) * 100, 1),
         }
+    volume_tracker: dict = {}
+    raw_volume = fetched.get("volume")
+    if isinstance(raw_volume, dict):
+        volume_tracker = raw_volume
+        sh_pct = next((i.get("pct") for i in indices if i.get("name") == "上证指数"), None)
+        if volume_tracker.get("ok") and sh_pct is not None:
+            volume_tracker["index_pct"] = sh_pct
+            volume_tracker["label"] = market_volume._tape_label(
+                volume_tracker.get("delta_pct"), sh_pct, volume_tracker.get("accel_label") or "")
+        if volume_tracker.get("ok"):
+            # Same-time comparison replaces the old half-day vs full-day amount_change.
+            amount_change = {
+                "today_yi": volume_tracker.get("actual_yi"),
+                "prev_yi": volume_tracker.get("prev_same_time_yi") or volume_tracker.get("prev_full_yi"),
+                "change_pct": volume_tracker.get("delta_pct"),
+                "same_time": True,
+                "projected_full_yi": volume_tracker.get("projected_full_yi"),
+                "accel_label": volume_tracker.get("accel_label"),
+            }
+    elif isinstance(raw_volume, Exception):
+        errors.append(f"volume tracker: {raw_volume}")
 
     # Representative ETF anchors for low-buy boards (tradable price levels for 06).
     # Intraday flashes reuse the morning candidate pools; live board quotes still refresh.
@@ -1451,11 +1730,13 @@ def build(options: dict | None = None) -> dict:
     lowbuy_stocks: dict[str, list[dict]] = {}
     mainline_stocks: dict[str, list[dict]] = {}
     stock_techs: dict[str, dict] = {}
+    consumer_stocks: dict[str, list[dict]] = {}
     if session == "intraday":
         lowbuy_etfs = dict(cache.get("lowbuy_etfs") or {})
         lowbuy_stocks = dict(cache.get("lowbuy_stocks") or {})
         mainline_stocks = dict(cache.get("mainline_stocks") or {})
         stock_techs = dict(cache.get("stock_techs") or {})
+        consumer_stocks = dict(cache.get("consumer_stocks") or {})
     else:
         try:
             def _lb_artifact(r: dict) -> bool:
@@ -1600,9 +1881,24 @@ def build(options: dict | None = None) -> dict:
                     if c and c not in codes:
                         codes.append(c)
             if codes:
-                stock_techs = sources.fetch_stock_technicals(codes[:30])
+                stock_techs = sources.fetch_stock_technicals(codes[:60])
         except Exception as exc:  # noqa: BLE001
             errors.append(f"stock tech: {exc}")
+
+        # Dedicated consumer low-buy pool: granular consumer boards often have no ETF,
+        # so 06 must be able to write stock-level trigger/stop levels.
+        consumer_stocks: dict[str, list[dict]] = {}
+        try:
+            consumer_stocks, extra_techs = _build_consumer_stock_pool(
+                consumers, lowbuy_etfs, industries + clean_concepts)
+            if extra_techs:
+                stock_techs.update(extra_techs)
+            for nm, rows in consumer_stocks.items():
+                if nm not in lowbuy_stocks:
+                    lowbuy_stocks[nm] = rows
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"consumer stocks: {exc}")
+            consumer_stocks = {}
 
     # Money-flow signals: sustained accumulation vs one-day spike, and price/money divergence.
     def classify_flow(r: dict) -> str:
@@ -1700,9 +1996,28 @@ def build(options: dict | None = None) -> dict:
     except Exception as exc:  # noqa: BLE001
         errors.append(f"portfolio: {exc}")
 
-    # Half-day turnover: midday and any intraday flash must not be compared to a full day.
-    if amount_change and session in ("midday", "intraday"):
+    # Keep a half-day flag only when the minute tracker is missing.
+    if amount_change and session in ("midday", "intraday") and not (volume_tracker or {}).get("ok"):
         amount_change["half_day"] = True
+    linkage = theme_linkage(industries, clean_concepts)
+    tariff = tariff_radar(tagged, industries, clean_concepts, global_markets)
+    radar = lead_signal_radar(tagged, industries, clean_concepts)
+    if tariff.get("active"):
+        for hit in tariff.get("hits") or []:
+            radar.insert(0, {
+                "text": hit.get("text"), "time": hit.get("time"), "source": hit.get("source"),
+                "score": 8, "kind": "关税/关键矿产",
+                "boards": [x.get("name") for x in ((tariff.get("boards") or {}).get("leaders") or [])],
+                "priced_in": tariff.get("state") == "已抢跑",
+                "rumored": False,
+            })
+        radar = radar[:16]
+    shock = overseas_policy_shock(tagged, industries, clean_concepts)
+    if tariff.get("active"):
+        shock = dict(shock or {})
+        shock["tariff"] = {"state": tariff.get("state"), "hits": tariff.get("hits"),
+                           "comex_copper": tariff.get("comex_copper")}
+        shock["active"] = True
     # 晚上提前生成（>18:00）视为明早盘前，日期用次日
     if session == "premarket" and brief_time.hour >= 18:
         title_date = (brief_time + timedelta(days=1)).strftime("%Y-%m-%d")
@@ -1731,6 +2046,7 @@ def build(options: dict | None = None) -> dict:
         "indices": today["indices"],
         "indices_style": indices_style,
         "amount_change": amount_change,
+        "volume_tracker": volume_tracker,
         "market": today["market"],
         "industries": industries,
         "focus_concepts": focus,
@@ -1746,6 +2062,7 @@ def build(options: dict | None = None) -> dict:
         "flow_signals": flow_signals,
         "lowbuy_stocks": lowbuy_stocks,
         "lowbuy_etfs": lowbuy_etfs,
+        "consumer_stocks": consumer_stocks,
         "mainline_stocks": mainline_stocks,
         "stock_techs": stock_techs,
         "global_markets": global_markets,
@@ -1759,8 +2076,10 @@ def build(options: dict | None = None) -> dict:
         "data_quality": data_quality,
         "defensive_flow": def_flow,
         "defensive_anchors": def_anchors,
-        "overseas_policy_shock": overseas_policy_shock(tagged, industries, clean_concepts),
-        "lead_radar": lead_signal_radar(tagged, industries, clean_concepts),
+        "overseas_policy_shock": shock,
+        "lead_radar": radar,
+        "theme_linkage": linkage,
+        "tariff_radar": tariff,
         "single_leader_warnings": [w for w in (
             single_leader_warning(industries + clean_concepts, r["name"])
             for r in (mainline_rank + commodities + consumers)
@@ -1801,6 +2120,7 @@ def build(options: dict | None = None) -> dict:
         # reorder/normalize sections or overwrite last_brief / predictions with it.
         body = llm.reorder_sections(body)
         body = llm.inject_data_quality(body, context)
+    body = llm.inject_volume_tracker(body, context)
     # Protect **利好**/**利空** markers (they drive red/green coloring) before capping bold spans.
     body = re.sub(r"\*\*(利好|利空)\*\*", r"__SENT_\1__", body)
     body = llm.limit_bold(body, max_bold=40)
@@ -1851,6 +2171,9 @@ def build(options: dict | None = None) -> dict:
                 "lowbuy_stocks": lowbuy_stocks,
                 "mainline_stocks": mainline_stocks,
                 "stock_techs": stock_techs,
+                "consumer_stocks": consumer_stocks,
+                "theme_linkage": linkage,
+                "tariff_radar": tariff,
             })
         except Exception as exc:  # noqa: BLE001
             errors.append(f"session cache: {exc}")
@@ -1904,6 +2227,7 @@ def build(options: dict | None = None) -> dict:
         "path": str(out_path),
         "report": report,
         "llm_used": llm_used,
+        "volume_tracker": volume_tracker,
         "errors": errors,
         "cfg": cfg,
         "stats": {

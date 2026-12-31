@@ -1054,8 +1054,8 @@ BOARD_ETF = [
     (("医疗", "医疗器械", "医疗服务"), "sh512170", "医疗ETF华宝"),
     (("光伏",), "sh515790", "光伏ETF华泰柏瑞"),
     (("固态电池", "锂电池", "电池"), "sz159755", "电池ETF广发"),
-    (("白酒", "食品饮料", "消费"), "sh512690", "酒ETF鹏华"),
     (("食品饮料",), "sh515170", "食品饮料ETF华夏"),
+    (("白酒",), "sh512690", "酒ETF鹏华"),
     (("旅游", "免税"), "sz159766", "旅游ETF富国"),
     (("证券", "券商"), "sh512880", "证券ETF国泰"),
     (("军工", "商业航天", "低空经济"), "sh512660", "军工ETF国泰"),
@@ -1068,7 +1068,7 @@ BOARD_ETF = [
     (("传媒", "影视", "短剧", "文化传媒"), "sh512980", "传媒ETF广发"),
     (("游戏", "网络游戏", "云游戏"), "sz159869", "游戏ETF华夏"),
     (("云计算", "数据中心"), "sh516510", "云计算ETF易方达"),
-    (("消费",), "sz159928", "消费ETF汇添富"),
+    (("消费",), "sz159928", "消费ETF汇添富"),  # only broad 消费* indices; see _board_etf_match
     (("沪深300", "大盘"), "sh510300", "沪深300ETF华泰柏瑞"),
     (("医药",), "sh512170", "医疗ETF华宝"),
     (("电网设备", "电力", "绿电"), "sh561560", "电力ETF华泰柏瑞"),
@@ -1739,7 +1739,7 @@ def fetch_stock_technicals(codes: list[str], days: int = 40) -> dict[str, dict]:
         except Exception:  # noqa: BLE001
             return None
 
-    wanted = list(codes[:32])
+    wanted = list(codes[:90])
     if not wanted:
         return out
     # Each kline is an independent HTTP call; fetch concurrently (same results, ~6x faster).
@@ -1750,6 +1750,27 @@ def fetch_stock_technicals(codes: list[str], days: int = 40) -> dict[str, dict]:
     return out
 
 
+def is_consumer_board(name: str) -> bool:
+    """True for consumer / domestic-demand boards, excluding tech names that contain 消费."""
+    import config as _cfg
+    text = name or ""
+    if any(x in text for x in ("消费电子", "电子", "半导体", "芯片", "算力", "零部件")):
+        return False
+    return any(k in text for k in _cfg.CONSUMER_KEYWORDS)
+
+
+def _board_etf_match(name: str, keys: tuple[str, ...]) -> bool:
+    """Match BOARD_ETF keys. Bare '消费' only hits broad consumer indices, not 零售/化妆品."""
+    for key in keys:
+        if key == "消费":
+            if name.startswith("消费") or name in ("大消费", "服务消费", "消费精选"):
+                return True
+            continue
+        if key in name:
+            return True
+    return False
+
+
 def fetch_lowbuy_etfs(boards: list[str]) -> dict:
     """For each low-buy board, resolve a representative tradable ETF + its technical levels."""
     resolved: list[tuple[str, str, str]] = []
@@ -1758,7 +1779,7 @@ def fetch_lowbuy_etfs(boards: list[str]) -> dict:
         if not name:
             continue
         for keys, code, etf_name in BOARD_ETF:
-            if any(k in name for k in keys):
+            if _board_etf_match(name, keys):
                 resolved.append((name, code, etf_name))
                 break
     if not resolved:

@@ -1749,11 +1749,95 @@ def _numbered_with_policy(items: list[str]) -> str:
     return out
 
 
-def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: str = "盘前") -> str:
+def _vol_color(delta) -> str:
+    try:
+        v = float(delta)
+    except (TypeError, ValueError):
+        return TEXT
+    if v > 0:
+        return UP
+    if v < 0:
+        return DOWN
+    return TEXT
+
+
+def _volume_card(vt: dict | None) -> str:
+    """Deterministic volume tracker card; independent of the LLM prose."""
+    vt = vt or {}
+    if not vt.get("ok"):
+        return ""
+    def fmt(v, suffix=""):
+        return "—" if v is None else f"{v}{suffix}"
+    delta = vt.get("delta_yi")
+    rows = [
+        ("实际量能", f"{fmt(vt.get('actual_yi'))}亿", TEXT),
+        ("昨日同期", f"{fmt(vt.get('prev_same_time_yi'))}亿", TEXT),
+        ("较昨日同期", f"{'+' if (delta or 0) > 0 else ''}{fmt(delta)}亿（{fmt(vt.get('delta_pct'), '%')}）", _vol_color(delta)),
+        ("区间节奏", f"{vt.get('accel_label') or '—'}（{fmt(vt.get('accel_pp'))}pct）", _vol_color(vt.get("accel_pp"))),
+        ("状态", str(vt.get("label") or "—"), TEXT),
+    ]
+    if vt.get("mode") != "closed":
+        rows.append(("预估全天", f"{fmt(vt.get('projected_full_yi'))}亿，较昨日全天 {fmt(vt.get('full_delta_yi'))}亿（{fmt(vt.get('full_delta_pct'), '%')}）",
+                     _vol_color(vt.get("full_delta_yi"))))
+    else:
+        rows.append(("昨日全天", f"{fmt(vt.get('prev_full_yi'))}亿", TEXT))
+    cells = []
+    for k, v, c in rows:
+        cells.append(
+            '<tr>'
+            f'<td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:12px;color:#64748b;width:26%">{html.escape(k)}</td>'
+            f'<td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:12.5px;font-weight:700;color:{c}">{html.escape(str(v))}</td>'
+            '</tr>'
+        )
+    iv_rows = []
+    for iv in vt.get("intervals") or []:
+        dp = iv.get("delta_pct")
+        iv_rows.append(
+            "<tr>"
+            f'<td style="padding:4px 6px;border-bottom:1px solid #f1f5f9;font-size:11.5px">{html.escape(str(iv.get("start")))}-{html.escape(str(iv.get("end")))}</td>'
+            f'<td style="padding:4px 6px;border-bottom:1px solid #f1f5f9;font-size:11.5px;text-align:right">{fmt(iv.get("amount_yi"))}</td>'
+            f'<td style="padding:4px 6px;border-bottom:1px solid #f1f5f9;font-size:11.5px;text-align:right">{fmt(iv.get("prev_yi"))}</td>'
+            f'<td style="padding:4px 6px;border-bottom:1px solid #f1f5f9;font-size:11.5px;text-align:right;color:{_vol_color(dp)};font-weight:700">{("—" if dp is None else f"{dp:+.1f}%")}</td>'
+            "</tr>"
+        )
+    table = ""
+    if iv_rows:
+        table = (
+            '<div style="font-size:11px;font-weight:700;color:#0f766e;margin:10px 0 4px">15分钟区间量能（亿）</div>'
+            '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse">'
+            '<tr>'
+            '<th style="text-align:left;font-size:11px;color:#64748b;padding:4px 6px">区间</th>'
+            '<th style="text-align:right;font-size:11px;color:#64748b;padding:4px 6px">今日</th>'
+            '<th style="text-align:right;font-size:11px;color:#64748b;padding:4px 6px">昨日</th>'
+            '<th style="text-align:right;font-size:11px;color:#64748b;padding:4px 6px">同比</th>'
+            "</tr>"
+            + "".join(iv_rows) +
+            "</table>"
+        )
+    note = html.escape(str(vt.get("note") or ""))
+    return (
+        '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" '
+        'style="background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;margin-bottom:14px;table-layout:fixed">'
+        '<tr><td style="padding:14px 16px">'
+        f'<div style="font-size:13px;font-weight:800;color:#0f172a;margin-bottom:6px">量能追踪 · 截至 {html.escape(str(vt.get("as_of") or ""))}</div>'
+        '<table role="presentation" cellpadding="0" cellspacing="0" width="100%">'
+        + "".join(cells) +
+        "</table>"
+        + table +
+        (f'<div style="font-size:11px;color:#94a3b8;margin-top:6px">{note}</div>' if note else "")
+        + "</td></tr></table>"
+    )
+
+
+def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: str = "盘前",
+               volume_tracker: dict | None = None) -> str:
     b = Brief.parse(markdown, date=date, board_date=board_date, session_cn=session_cn)
     plain_chars = len(re.sub(r"\s", "", markdown))
     reading_min = max(1, round(plain_chars / 450))
     parts: list[str] = [_hero(b, reading_min)]
+    card = _volume_card(volume_tracker)
+    if card:
+        parts.append(card)
 
     # Keep numbered sections in 01..10 order; unnumbered data blocks (市场宽度, 主要指数,
     # 消息面, 数据质量 ...) stay in their authored order before the numbered columns.
@@ -1961,7 +2045,8 @@ def subject_for(markdown: str, date: str, board_date: str = "", session_cn: str 
     return f"{date} {session_cn}｜{short}"
 
 
-def send(cfg: dict, subject: str, markdown: str, date: str = "", board_date: str = "", session_cn: str = "盘前") -> None:
+def send(cfg: dict, subject: str, markdown: str, date: str = "", board_date: str = "", session_cn: str = "盘前",
+         volume_tracker: dict | None = None) -> None:
     sender = (cfg.get("email_sender") or "").strip()
     password = (cfg.get("email_password") or "").strip()
     receivers = [r.strip() for r in (cfg.get("email_receivers") or "").split(",") if r.strip()]
@@ -1972,7 +2057,8 @@ def send(cfg: dict, subject: str, markdown: str, date: str = "", board_date: str
 
     domain = sender.split("@")[-1].lower()
     host, port = SMTP.get(domain, (f"smtp.{domain}", 465))
-    html_body = build_html(markdown, date=date, board_date=board_date, session_cn=session_cn)
+    html_body = build_html(markdown, date=date, board_date=board_date, session_cn=session_cn,
+                           volume_tracker=volume_tracker)
     text_body = plain_text_from_html(html_body)
 
     msg = EmailMessage()
