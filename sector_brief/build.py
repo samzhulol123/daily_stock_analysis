@@ -14,7 +14,6 @@ import portfolio
 import retro
 import sources
 import tech
-import watchlist
 
 ROOT = Path(__file__).resolve().parent
 # In the combined daily_stock_analysis repo, keep state under data/sector_brief and
@@ -1658,67 +1657,9 @@ def build(options: dict | None = None) -> dict:
     data_quality = assess_data_quality(market, industries=industries, concepts=clean_concepts,
                                        indices=indices, news=tagged)
 
-    # User watchlist (real holdings + themes the user cares about): dynamic daily
-    # health check, never hardwired. Holdings may change any day and are re-read each run.
-    watch_eval: dict = {}
-    try:
-        watch_cfg = watchlist.load(DATA)
-        watch_cfg["source"] = watch_cfg.get("source") or "default"
-        wl_codes = []
-        for item in (watch_cfg.get("holdings") or []) + (watch_cfg.get("watch") or []):
-            c = watchlist.norm_code(item.get("code") or "")
-            if c and c not in wl_codes:
-                wl_codes.append(c)
-        etf_codes = [c for c in wl_codes if c.startswith(("sh51", "sh56", "sh58", "sz15", "sz16"))]
-        stock_codes = [c for c in wl_codes if c not in etf_codes]
-        wl_quotes = sources.fetch_etf_quotes(etf_codes) if etf_codes else {}
-        wl_indicators: dict[str, dict] = {}
-        for c, q in wl_quotes.items():
-            if q.get("close") is not None:
-                # normalize quote keys to the indicator schema
-                wl_indicators[c] = {
-                    "close": q.get("close"),
-                    "pct": q.get("pct"),
-                    "ret5": q.get("ret5"),
-                    "vol_ratio": q.get("vol_ratio"),
-                    "ma5": q.get("ma5"),
-                    "ma20": q.get("ma20"),
-                }
-        # Personal stocks: own quote + MA5/MA20/ret5 (no board ETF fallback). Fetched in
-        # parallel so 14+ holdings do not serialize 28 HTTP round-trips.
-        if stock_codes and session != "intraday":
-            for c, sq in watchlist.stock_quotes(stock_codes[:40]).items():
-                if sq:
-                    wl_quotes[c] = sq
-                    wl_indicators[c] = dict(sq)
-        # Fill MA levels from daily kline; missing data stays None (never treated as break).
-        missing_ind = [c for c in etf_codes if c not in wl_indicators or wl_indicators[c].get("ma20") is None]
-        if missing_ind and session != "intraday":
-            import concurrent.futures as _cf
-
-            def _fill_ind(code: str) -> tuple[str, dict]:
-                try:
-                    ind = sources._etf_indicators(sources._etf_kline(code, days=60))
-                    return code, ind or {}
-                except Exception:  # noqa: BLE001
-                    return code, {}
-
-            with _cf.ThreadPoolExecutor(max_workers=min(8, len(missing_ind[:12]))) as ex:
-                for c, ind in ex.map(_fill_ind, missing_ind[:12]):
-                    if ind:
-                        wl_indicators[c] = {**wl_indicators.get(c, {}), **ind}
-        watch_eval = watchlist.evaluate({
-            "industries": industries,
-            "all_concepts": clean_concepts,
-            "focus_concepts": focus,
-            "defensive_flow": def_flow,
-            "market_regime": regime,
-            "lowbuy_etfs": lowbuy_etfs,
-            "data_quality": data_quality,
-        }, watch_cfg, wl_indicators, wl_quotes)
-        watch_eval["quotes"] = wl_quotes
-    except Exception as exc:  # noqa: BLE001
-        errors.append(f"watchlist: {exc}")
+    # Personal holdings are intentionally not part of this brief: no user watchlist
+    # is loaded, evaluated, or injected. Only market-wide data and the objective
+    # paper portfolio (portfolio.py) are tracked here.
 
     # Persistent model-follow paper portfolio: carry holdings, execute pending
     # conditional orders, valuate, and (premarket/midday only) place at most one
@@ -1816,7 +1757,6 @@ def build(options: dict | None = None) -> dict:
         "prev_trend": load_prev_trend(snapshot_date),
         "market_regime": regime,
         "data_quality": data_quality,
-        "watchlist": watch_eval,
         "defensive_flow": def_flow,
         "defensive_anchors": def_anchors,
         "overseas_policy_shock": overseas_policy_shock(tagged, industries, clean_concepts),
@@ -1860,7 +1800,6 @@ def build(options: dict | None = None) -> dict:
         # Intraday flash is a short 5-block note, not the 10-section brief: do NOT
         # reorder/normalize sections or overwrite last_brief / predictions with it.
         body = llm.reorder_sections(body)
-        body = llm.inject_watchlist(body, context)
         body = llm.inject_data_quality(body, context)
     # Protect **利好**/**利空** markers (they drive red/green coloring) before capping bold spans.
     body = re.sub(r"\*\*(利好|利空)\*\*", r"__SENT_\1__", body)
@@ -1905,7 +1844,6 @@ def build(options: dict | None = None) -> dict:
                 "defensive_anchors": defensive_raw,
                 "defensive_flow": def_flow,
                 "data_quality": data_quality,
-                "watchlist": {k: v for k, v in watch_eval.items() if k != "quotes"},
                 "portfolio": portfolio.summary_for_llm(port_state) if port_state else {},
                 "portfolio_stats": port_stats,
                 "indices_style": indices_style,

@@ -756,7 +756,6 @@ def sanitize_context(ctx: dict) -> dict:
         "prev_trend": ctx.get("prev_trend") or {},
         "market_regime": ctx.get("market_regime") or {},
         "data_quality": ctx.get("data_quality") or {},
-        "watchlist": _watchlist_block(ctx),
         "overseas_policy_shock": ctx.get("overseas_policy_shock") or {},
         "lead_radar": ctx.get("lead_radar") or [],
         "morning_plan": ctx.get("morning_plan") or {},
@@ -1554,7 +1553,7 @@ def _ctx_json(ctx: dict) -> str:
     hit = _CTX_JSON_CACHE.get(key)
     if hit is not None and hit[0] is ctx:
         return hit[1]
-    data = _ctx_json(ctx)
+    data = json.dumps(sanitize_context(ctx), ensure_ascii=False, separators=(",", ":"))
     _CTX_JSON_CACHE[key] = (ctx, data)
     return data
 
@@ -2078,7 +2077,6 @@ def _factcheck_payload(ctx: dict) -> str:
         "team_volume": full.get("team_volume"),
         "market_regime": full.get("market_regime"),
         "data_quality": full.get("data_quality"),
-        "watchlist": full.get("watchlist"),
         "defensive_flow": full.get("defensive_flow"),
         "overseas_policy_shock": full.get("overseas_policy_shock"),
         "lead_radar": full.get("lead_radar"),
@@ -2287,49 +2285,14 @@ def _inject_regime(call: str, ctx: dict) -> str:
     return call
 
 
-def _watchlist_block(ctx: dict) -> dict:
-    """Compact watchlist block for the LLM: holdings health + theme signals + alerts."""
-    wl = (ctx or {}).get("watchlist") or {}
-    if not isinstance(wl, dict) or not wl:
-        return {}
-    def slim_row(r: dict, keys: tuple[str, ...]) -> dict:
-        return {k: r.get(k) for k in keys if r.get(k) is not None}
-    out: dict = {
-        "source": wl.get("source") or "",
-        "alerts": (wl.get("alerts") or [])[:8],
-        "holdings": [slim_row(h, ("name", "code", "close", "pct", "pnl_pct", "ma5", "ma20",
-                                  "ret5", "main", "main5", "main20", "action", "level", "reasons"))
-                     for h in (wl.get("holdings") or [])],
-        "watch": [slim_row(w, ("name", "code", "close", "pct", "ma5", "ma20", "high20",
-                               "low20", "vol_ratio", "ret5", "main", "main5", "main20",
-                               "signal", "trigger", "stop", "note", "entry_type"))
-                  for w in (wl.get("watch") or [])],
-    }
-    return out
-
-
 def inject_watchlist(body: str, ctx: dict) -> str:
-    """Deterministically insert 持仓与观察体检 (holdings + watch themes + alerts).
+    """No-op by design: personal holdings are decoupled from the daily brief.
 
-    The user's real holdings change daily and are re-read each run from
-    user_watchlist.json; this block is generated from data, never by the LLM.
+    Real broker holdings change every day and must not be blended into the
+    market-wide brief or the objective paper portfolio. Only the deterministic
+    07 ideal-holdings ledger remains.
     """
-    wl = (ctx or {}).get("watchlist") or {}
-    if not body or not isinstance(wl, dict) or not wl:
-        return body
-    if "## 持仓与观察体检" in body:
-        return body
-    try:
-        import watchlist as _watchlist
-        section = _watchlist.format_section(wl)
-    except Exception:  # noqa: BLE001
-        return body
-    if not section:
-        return body
-    m = re.search(r"(?m)^##\s*07", body)
-    if m:
-        return body[:m.start()] + section + "\n" + body[m.start():]
-    return body.rstrip() + "\n\n" + section
+    return body
 
 
 def inject_data_quality(body: str, ctx: dict) -> str:

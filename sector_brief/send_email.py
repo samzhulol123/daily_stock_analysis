@@ -526,14 +526,134 @@ CARD_CLOSE = "</td></tr></table>"
 
 
 def _section_head(num: str, title: str, badge: str = "") -> str:
+    num_html = ""
+    if num:
+        num_html = (
+            f'<span style="display:inline-block;min-width:20px;height:20px;line-height:20px;text-align:center;border-radius:5px;'
+            f'background:#0f172a;color:#fff;font-size:11px;font-weight:700;margin-right:8px;vertical-align:middle">{html.escape(num)}</span>'
+        )
     return (
         '<div style="margin:18px 0 8px;padding-bottom:6px;border-bottom:1px solid ' + LINE + '">'
-        f'<span style="display:inline-block;min-width:20px;height:20px;line-height:20px;text-align:center;border-radius:5px;'
-        f'background:#0f172a;color:#fff;font-size:11px;font-weight:700;margin-right:8px;vertical-align:middle">{html.escape(num)}</span>'
+        + num_html +
         f'<span style="font-size:14px;font-weight:700;color:#0f172a;letter-spacing:.02em;vertical-align:middle">{html.escape(title)}</span>'
         + badge +
         '</div>'
     )
+
+
+def _sub_head(text: str) -> str:
+    """Render a ### subheading (e.g. a news category) as a compact tinted strip."""
+    return (
+        '<div style="margin:12px 0 5px;padding:4px 10px;background:#eff6ff;border-left:3px solid #2563eb;border-radius:4px;'
+        f'font-size:12.5px;font-weight:700;color:#1d4ed8">{_inline(text.replace("**", ""))}</div>'
+    )
+
+
+def _is_table_line(line: str) -> bool:
+    s = line.strip()
+    return s.startswith("|") and s.endswith("|") and s.count("|") >= 2
+
+
+def _table_cells(line: str) -> list[str]:
+    s = line.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|"):
+        s = s[:-1]
+    return [c.strip() for c in s.split("|")]
+
+
+def _is_table_sep(cells: list[str]) -> bool:
+    return bool(cells) and all(re.fullmatch(r":?-{2,}:?", c.strip()) for c in cells)
+
+
+def _render_table(rows: list[str]) -> str:
+    """Compile a contiguous Markdown pipe table into a clean inline-styled HTML table."""
+    parsed = [_table_cells(r) for r in rows]
+    parsed = [cells for cells in parsed if cells]
+    if not parsed:
+        return ""
+    sep_idx = next((i for i, cells in enumerate(parsed) if _is_table_sep(cells)), None)
+    aligns: list[str] = []
+    if sep_idx is not None:
+        header = parsed[0] if sep_idx > 0 else []
+        body = parsed[sep_idx + 1:]
+        for c in parsed[sep_idx]:
+            c = c.strip()
+            if c.startswith(":") and c.endswith(":"):
+                aligns.append("center")
+            elif c.endswith(":"):
+                aligns.append("right")
+            else:
+                aligns.append("left")
+    else:
+        header = parsed[0]
+        body = parsed[1:]
+    ncols = max([len(header)] + [len(r) for r in body] + [len(aligns)] or [1])
+    aligns = (aligns + ["left"] * ncols)[:ncols]
+
+    def cell_html(text: str, col: int, tag: str, row_idx: int) -> str:
+        align = aligns[col] if col < len(aligns) else "left"
+        if tag == "th":
+            return (
+                f'<th style="padding:6px 6px;text-align:{align};font-size:11.5px;font-weight:700;color:#475569;'
+                f'background:#f8fafc;border-bottom:1px solid #e2e8f0;white-space:nowrap">{_rich(text)}</th>'
+            )
+        bg = "#ffffff" if row_idx % 2 == 0 else "#fbfcfe"
+        weight = "600;" if col == 0 else ""
+        return (
+            f'<td style="padding:5px 6px;text-align:{align};font-size:12px;line-height:1.5;color:{TEXT};'
+            f'font-weight:{weight if col == 0 else "400"};background:{bg};border-bottom:1px solid #f1f5f9;'
+            f'word-break:keep-all">{_rich(text)}</td>'
+        )
+
+    parts = [
+        '<table cellpadding="0" cellspacing="0" width="100%" '
+        'style="width:100%;border-collapse:collapse;margin:4px 0 10px;table-layout:auto">'
+    ]
+    if header:
+        hcells = "".join(cell_html(header[c] if c < len(header) else "", c, "th", 0) for c in range(ncols))
+        parts.append(f"<tr>{hcells}</tr>")
+    for i, row in enumerate(body):
+        cells = "".join(cell_html(row[c] if c < len(row) else "", c, "td", i) for c in range(ncols))
+        parts.append(f"<tr>{cells}</tr>")
+    parts.append("</table>")
+    return "".join(parts)
+
+
+def _render_mixed(lines: list[str]) -> str:
+    """Fallback renderer for data sections: tables, __SUB__ headers and numbered rows."""
+    out: list[str] = []
+    table: list[str] = []
+    numbered: list[str] = []
+
+    def flush_table() -> None:
+        if table:
+            out.append(_render_table(table))
+            table.clear()
+
+    def flush_numbered() -> None:
+        if numbered:
+            out.append(_numbered(numbered))
+            numbered.clear()
+
+    for item in lines:
+        s = item.strip()
+        if not s:
+            continue
+        if s.startswith("__SUB__"):
+            flush_table()
+            flush_numbered()
+            out.append(_sub_head(s[len("__SUB__"):].strip()))
+        elif _is_table_line(s):
+            flush_numbered()
+            table.append(s)
+        else:
+            flush_table()
+            numbered.append(item)
+    flush_table()
+    flush_numbered()
+    return "".join(out)
 
 
 def _numbered(items: list[str], accent: str = ACCENT) -> str:
@@ -896,48 +1016,6 @@ def _portfolio_holdings(lines: list[str]) -> str:
             f'<div style="margin:10px 0;padding:10px 12px;border:1px solid #e2e8f0;border-radius:10px;background:{bg}">'
             f'<div style="font-size:13.5px;font-weight:700;color:{fg};margin-bottom:4px">{html.escape(label)}</div>'
             f'{rows}</div>'
-        )
-    return "".join(out)
-
-
-def _watchlist_section(lines: list[str]) -> str:
-    """Render the deterministic 持仓与观察体检 section (dynamic, per-run, no LLM)."""
-    groups: dict[str, list[str]] = {}
-    order: list[str] = []
-    cur = ""
-    for raw in lines or []:
-        txt = _strip_bullet(str(raw).strip()).strip()
-        if not txt:
-            continue
-        m = re.match(r"^\*\*(.+?)\*\*\s*[:：]?\s*(.*)$", txt)
-        if m and any(k in m.group(1) for k in ("动态告警", "持仓体检", "观察池")):
-            cur = m.group(1)
-            if cur not in groups:
-                groups[cur] = []
-                order.append(cur)
-            rest = m.group(2).strip()
-            if rest:
-                groups[cur].append(rest)
-            continue
-        if cur:
-            groups[cur].append(txt)
-    if not order:
-        return _bullets(lines)
-    colors = {"动态告警": "#b91c1c", "持仓体检": "#1d4ed8", "观察池": "#0f766e"}
-    out = []
-    for head in order:
-        items = groups.get(head) or []
-        if not items:
-            continue
-        out.append(
-            f'<div style="margin:8px 0 4px;padding:9px 11px;background:#f8fafc;border:1px solid #e2e8f0;'
-            f'border-radius:8px"><div style="font-size:12px;font-weight:800;color:{colors.get(head, "#334155")};'
-            f'margin-bottom:3px">{html.escape(head)}</div>'
-            + "".join(
-                f'<div style="font-size:13px;line-height:1.65;color:{TEXT};margin:3px 0">'
-                f'{_rich(x)}</div>' for x in items
-            )
-            + '</div>'
         )
     return "".join(out)
 
@@ -1677,25 +1755,25 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
     reading_min = max(1, round(plain_chars / 450))
     parts: list[str] = [_hero(b, reading_min)]
 
-    # Order strictly by section number so the model cannot break the right/left
-    # adjacency; unnumbered deterministic blocks (数据质量 / 持仓与观察体检) keep
-    # authored order: 数据质量 first, 持仓与观察体检 right before 07.
-    def _sec_sort(item: tuple[int, str, list[str]]) -> tuple[float, int]:
-        idx, name, _ = item
-        m = re.match(r"\s*(\d{1,2})", name)
+    # Keep numbered sections in 01..10 order; unnumbered data blocks (市场宽度, 主要指数,
+    # 消息面, 数据质量 ...) stay in their authored order before the numbered columns.
+    numbered: list[tuple[int, int, str, list[str]]] = []
+    unnumbered: list[tuple[int, str, list[str]]] = []
+    for idx, (name, lines) in enumerate(b.sections):
+        m = re.match(r"\s*(\d{1,2})(?!\d)", name)
         if m:
-            return (float(int(m.group(1))), idx)
-        if name.startswith("数据质量"):
-            return (0.5, idx)
-        if "持仓与观察体检" in name:
-            return (6.95, idx)
-        return (99.0, idx)
-
-    sections = [(n, l) for _, n, l in sorted(
-        ((i, n, l) for i, (n, l) in enumerate(b.sections)), key=_sec_sort)]
+            numbered.append((int(m.group(1)), idx, name, lines))
+        else:
+            unnumbered.append((idx, name, lines))
+    ordered = [(n, l) for _, _, n, l in sorted(numbered, key=lambda x: (x[0], x[1]))]
+    sections = [(n, l) for _, n, l in unnumbered] + ordered
 
     def render_section(name: str, lines: list[str]) -> str:
-        num, title = (name.split(" ", 1) + [""])[:2]
+        m_num = re.match(r"\s*(\d{1,2})(?!\d)\s*(.*)$", name)
+        if m_num and m_num.group(2).strip():
+            num, title = m_num.group(1), m_num.group(2).strip()
+        else:
+            num, title = "", name.strip()
         badge = ""
         if "右侧" in title:
             badge = ('<span style="display:inline-block;margin-left:6px;padding:1px 8px;border-radius:999px;'
@@ -1777,8 +1855,6 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
                     + '</div>') if reduce_heads else ''
             raw_lines = [_strip_bullet(l) if not (l.startswith("__SUB__") or l.startswith("__FORECAST__")) else l for l in kept]
             return out + legend + warn + _lowbuy_cards(raw_lines)
-        if "持仓与观察体检" in title or title in ("持仓体检", "观察池与告警"):
-            return out + _watchlist_section(clean)
         if title in ("理想持仓", "理想仓位", "理想持仓（模型跟单组合，连续账本）"):
             legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
                       '连续跟单组合：延续上期持仓，仅列今日真正需要执行的调仓、挂单、止损与持有清单。</div>')
@@ -1815,7 +1891,7 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
             return out + _callout(" ".join(clean).replace("**", ""), label="本期结论", color="#0f766e")
         if name == "盘中快报" or title == "盘中快报":
             return out + _flash_section(clean)
-        return out + _numbered(clean)
+        return out + _render_mixed(clean)
 
     # Render in a single card for compactness, except conclusion sections.
     parts.append(_card_open())

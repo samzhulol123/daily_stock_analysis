@@ -405,16 +405,15 @@ def test_watchlist_dynamic_holdings_and_themes():
     # 光模块 below MA20 is a breakdown first (never a buy).
     assert "跌破20日线" in w3["光模块"]["signal"]
 
-    # 3) Section injection: before 07 when present, formatted, idempotent, HTML renders it.
+    # 3) Personal holdings are decoupled from the brief: no injection into the report,
+    # no watchlist block in the LLM context, and real holdings never reach HTML.
     md = "# A股板块简报 · 2026-12-31\n\n## 06 低吸布局\n- x\n\n## 07 理想持仓\n- y\n"
     out = llm.inject_watchlist(md, {"watchlist": ev2})
-    assert "## 持仓与观察体检" in out
-    assert out.index("## 持仓与观察体检") < out.index("## 07")
-    assert "机器人ETF" in out and "动作：止损" in out
-    assert llm.inject_watchlist(out, {"watchlist": ev2}) == out
+    assert out == md and "持仓与观察体检" not in out
+    assert "watchlist" not in llm.sanitize_context({"date": "2026-12-31", "watchlist": {"holdings": ev2["holdings"]}})
     import send_email
     doc = send_email.build_html(out, date="2026-12-31", board_date="2026-12-30", session_cn="盘前")
-    assert "持仓与观察体检" in doc and "动态告警" in doc
+    assert "持仓与观察体检" not in doc and "机器人ETF" not in doc
 
     # 4) CLI persists holdings to a data dir and load round-trips.
     import tempfile
