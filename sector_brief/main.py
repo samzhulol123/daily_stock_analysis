@@ -21,7 +21,7 @@ def main() -> int:
     parser.add_argument("--subject-date", default="", help="覆盖标题日期，便于测试")
     parser.add_argument("--session", default="", choices=["", "auto", "premarket", "midday", "postmarket", "evening", "intraday"],
                         help="时段：premarket/midday/postmarket/evening/intraday 强制指定；auto 或留空按当前北京时间判断")
-    parser.add_argument("--slot", default="", help="盘中档位 intraday1..4（用于标题/去重，可选）")
+    parser.add_argument("--slot", default="", help="盘中档位 t1000/t1030/...（用于标题/去重，可选）")
     parser.add_argument("--require-trading-day", action="store_true",
                         help="非交易日直接退出（cron 不补跑）")
     args = parser.parse_args()

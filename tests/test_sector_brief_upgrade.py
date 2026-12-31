@@ -161,22 +161,40 @@ def test_slot_clock_windows_and_midnight_catchup():
 
     assert slot_runner.latest_due_slot(at(8, 20), []) is None
     assert slot_runner.latest_due_slot(at(8, 45), []) == "premarket"
-    assert slot_runner.latest_due_slot(at(10, 40), []) == "intraday1"
-    assert slot_runner.latest_due_slot(at(11, 20), ["intraday1"]) == "intraday2"
+    assert slot_runner.latest_due_slot(at(10, 5), []) == "t1000"
+    assert slot_runner.latest_due_slot(at(10, 40), ["t1000"]) == "t1030"
+    assert slot_runner.latest_due_slot(at(11, 35), []) == "t1130"
     assert slot_runner.latest_due_slot(at(12, 50), []) == "midday"
-    assert slot_runner.latest_due_slot(at(14, 20), []) == "intraday4"
+    assert slot_runner.latest_due_slot(at(14, 5), []) == "t1400"
+    assert slot_runner.latest_due_slot(at(15, 5), []) == "t1500"
     assert slot_runner.latest_due_slot(at(16, 0), []) is None
     assert slot_runner.latest_due_slot(at(22, 5), []) == "evening"
     # Afternoon must not revive the morning premarket slot.
     assert "premarket" in slot_runner.expired_unsent(at(14, 20), [])
 
     sent = {"2026-12-30": []}
-    catch = slot_runner.evening_catchup_day(at(5, 10, day=31), sent, True)
+    catch = slot_runner.evening_catchup_day(at(5, 10, day=31), sent, "2026-12-30")
     assert catch == "2026-12-30"
     sent2 = {"2026-12-30": ["evening"]}
-    assert slot_runner.evening_catchup_day(at(5, 10, day=31), sent2, True) is None
+    assert slot_runner.evening_catchup_day(at(5, 10, day=31), sent2, "2026-12-30") is None
     # After 08:30 the overnight catch-up window is closed.
-    assert slot_runner.evening_catchup_day(at(8, 40, day=31), sent, True) is None
+    assert slot_runner.evening_catchup_day(at(8, 40, day=31), sent, "2026-12-30") is None
 
     decision = slot_runner.resolve_auto(at(10, 40), {"2026-12-31": []}, trading=True, yesterday_trading=True)
-    assert decision["action"] == "send" and decision["slot"] == "intraday1"
+    assert decision["action"] == "send" and decision["slot"] == "t1030"
+
+    # Weekend stays silent. Friday evening and Monday morning still send.
+    saturday = datetime(2027, 1, 2, 10, 15, tzinfo=CST)
+    sunday = datetime(2027, 1, 3, 22, 5, tzinfo=CST)
+    assert slot_runner.resolve_auto(saturday, {}, trading=False)["reason"] == "weekend"
+    assert slot_runner.resolve_auto(sunday, {}, trading=False)["reason"] == "weekend"
+    friday_evening = datetime(2027, 1, 1, 22, 5, tzinfo=CST)
+    assert slot_runner.resolve_auto(friday_evening, {"2027-01-01": []}, trading=True)["slot"] == "evening"
+    monday_morning = datetime(2027, 1, 4, 5, 10, tzinfo=CST)
+    catch_mon = slot_runner.resolve_auto(
+        monday_morning, {"2027-01-01": []}, trading=True, last_trading_day="2027-01-01")
+    assert catch_mon["action"] == "catchup_evening" and catch_mon["day"] == "2027-01-01"
+    monday_premarket = datetime(2027, 1, 4, 8, 45, tzinfo=CST)
+    assert slot_runner.resolve_auto(
+        monday_premarket, {"2027-01-01": ["evening"]}, trading=True,
+        last_trading_day="2027-01-01")["slot"] == "premarket"

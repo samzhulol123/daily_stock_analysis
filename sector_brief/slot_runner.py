@@ -24,25 +24,29 @@ DATA = (ROOT.parent / "data" / "sector_brief") if (ROOT.parent / ".github").exis
 SENT_STATE = DATA / "sent_slots.json"
 
 # name, target hour, target minute, window start minute-of-day, window end (exclusive)
+# Non-trading: premarket 08:45 / midday 12:45 / evening 22:00, once each.
+# Trading session: every 30 minutes.
 SLOTS = (
     ("premarket", 8, 45, 8 * 60 + 30, 9 * 60 + 25),
-    ("intraday1", 10, 15, 10 * 60 + 15, 11 * 60 + 15),
-    ("intraday2", 11, 15, 11 * 60 + 15, 12 * 60 + 45),
-    ("midday", 12, 45, 12 * 60 + 45, 13 * 60 + 15),
-    ("intraday3", 13, 15, 13 * 60 + 15, 14 * 60 + 15),
-    ("intraday4", 14, 15, 14 * 60 + 15, 15 * 60 + 5),
+    ("t1000", 10, 0, 10 * 60 + 0, 10 * 60 + 30),
+    ("t1030", 10, 30, 10 * 60 + 30, 11 * 60 + 0),
+    ("t1100", 11, 0, 11 * 60 + 0, 11 * 60 + 30),
+    ("t1130", 11, 30, 11 * 60 + 30, 12 * 60 + 45),
+    ("midday", 12, 45, 12 * 60 + 45, 13 * 60 + 0),
+    ("t1300", 13, 0, 13 * 60 + 0, 13 * 60 + 30),
+    ("t1330", 13, 30, 13 * 60 + 30, 14 * 60 + 0),
+    ("t1400", 14, 0, 14 * 60 + 0, 14 * 60 + 30),
+    ("t1430", 14, 30, 14 * 60 + 30, 15 * 60 + 0),
+    ("t1500", 15, 0, 15 * 60 + 0, 15 * 60 + 30),
     ("evening", 22, 0, 21 * 60 + 50, 24 * 60),
 )
 SLOT_NAMES = tuple(s[0] for s in SLOTS)
-INTRADAY_SLOTS = ("intraday1", "intraday2", "intraday3", "intraday4")
+INTRADAY_SLOTS = tuple(name for name in SLOT_NAMES if name.startswith("t"))
 SESSION_OF = {
     "premarket": "premarket",
     "midday": "midday",
     "evening": "evening",
-    "intraday1": "intraday",
-    "intraday2": "intraday",
-    "intraday3": "intraday",
-    "intraday4": "intraday",
+    **{name: "intraday" for name in INTRADAY_SLOTS},
 }
 
 
@@ -132,15 +136,30 @@ def expired_unsent(now: datetime, sent_today: list[str] | None = None) -> list[s
     return out
 
 
-def evening_catchup_day(now: datetime, sent: dict, yesterday_trading: bool) -> str | None:
-    """If we are before the open and yesterday's evening was missed, return that date."""
+def previous_trading_day(now: datetime) -> str | None:
+    """Last A-share session before `now`. Monday looks back to Friday."""
+    day = now - timedelta(days=1)
+    for _ in range(10):
+        trading, _why = _is_trading_day(day.replace(hour=10, minute=0, second=0, microsecond=0))
+        if trading:
+            return day.strftime("%Y-%m-%d")
+        day -= timedelta(days=1)
+    return None
+
+
+def evening_catchup_day(now: datetime, sent: dict, last_trading_day: str | None) -> str | None:
+    """Catch up the last trading day's evening brief, but never on Saturday/Sunday.
+
+    Friday evening is a normal slot. If it was missed, Monday morning before 08:30
+    may send Friday's evening. Weekend itself stays silent.
+    """
+    if now.weekday() >= 5:
+        return None
     minute = _minute_of(now)
     if minute >= 8 * 60 + 30:
         return None
-    yday = now - timedelta(days=1)
-    y_key = yday.strftime("%Y-%m-%d")
-    if yesterday_trading and "evening" not in (sent.get(y_key) or []):
-        return y_key
+    if last_trading_day and "evening" not in (sent.get(last_trading_day) or []):
+        return last_trading_day
     return None
 
 
@@ -168,15 +187,22 @@ def _run_main(session: str, slot: str = "") -> int:
 
 
 def resolve_auto(now: datetime | None = None, sent: dict | None = None,
-                 trading: bool | None = None, yesterday_trading: bool | None = None) -> dict:
+                 trading: bool | None = None, yesterday_trading: bool | None = None,
+                 last_trading_day: str | None = None) -> dict:
     """Pure resolver used by tests: decide catch-up / send / skip without side effects."""
     now = now or _now()
     sent = sent if sent is not None else _load_sent()
     day = now.strftime("%Y-%m-%d")
-    if yesterday_trading is None:
-        yday = (now - timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
-        yesterday_trading, _ = _is_trading_day(yday)
-    catch = evening_catchup_day(now, sent, bool(yesterday_trading))
+    if now.weekday() >= 5:
+        return {"action": "skip", "reason": "weekend", "day": day}
+    if last_trading_day is None:
+        if yesterday_trading is False:
+            last_trading_day = previous_trading_day(now)
+        elif yesterday_trading is True:
+            last_trading_day = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+        else:
+            last_trading_day = previous_trading_day(now)
+    catch = evening_catchup_day(now, sent, last_trading_day)
     if catch:
         return {"action": "catchup_evening", "day": catch, "slot": "evening"}
     if trading is None:
@@ -194,7 +220,7 @@ def resolve_auto(now: datetime | None = None, sent: dict | None = None,
 def main() -> int:
     arg = (sys.argv[1] if len(sys.argv) > 1 else "auto").strip().lower()
     if arg not in ("auto", "") and arg not in SLOT_NAMES:
-        print("usage: python slot_runner.py auto|premarket|intraday1..4|midday|evening")
+        print("usage: python slot_runner.py auto|premarket|midday|evening|t1000|t1030|...")
         return 2
 
     now = _now()
@@ -206,9 +232,7 @@ def main() -> int:
         decision = {"action": "send", "day": now.strftime("%Y-%m-%d"), "slot": arg, "expired": []}
         trading, why = _is_trading_day(now)
         if arg == "evening" and _minute_of(now) < 8 * 60 + 30:
-            yday = now - timedelta(days=1)
-            y_trading, _ = _is_trading_day(yday.replace(hour=10))
-            catch = evening_catchup_day(now, sent, y_trading)
+            catch = evening_catchup_day(now, sent, previous_trading_day(now))
             if catch:
                 decision = {"action": "catchup_evening", "day": catch, "slot": "evening"}
         elif not trading:
