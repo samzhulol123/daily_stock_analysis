@@ -10,7 +10,10 @@ from pathlib import Path
 import config
 import decision
 import llm
+import lowbuy_queue
+import lowbuy_research
 import market_volume
+import policy_watch
 import portfolio
 import retro
 import sources
@@ -33,6 +36,7 @@ WEEKLY_PLAN = DATA / "weekly_plan.json"
 TREND_STATE = DATA / "trend_state.json"
 SESSION_CACHE = DATA / "session_cache.json"
 TAPE_SNAP = DATA / "tape_snap.json"
+HALFDAY_SNAP = DATA / "halfday_snaps.json"
 
 # Broad/index-style concepts that pollute top/bottom concept lists.
 JUNK_CONCEPT_KEYS = (
@@ -676,18 +680,26 @@ def theme_linkage(industries: list[dict], concepts: list[dict]) -> dict:
     groups = {}
     for gname, keys in decision.THEME_GROUPS.items():
         groups[gname] = _group_snapshot(gname, _group_members(rows, keys))
-    app = groups.get("AI应用/软件") or {}
+    app_groups = [groups.get(n) or {} for n in ("网络安全", "信创", "软件开发", "AI应用")]
+    app_pcts = [g.get("pct") for g in app_groups if g.get("pct") is not None]
+    app_mains = [g.get("main") for g in app_groups if g.get("main") is not None]
+    app = {
+        "pct": round(sum(app_pcts) / len(app_pcts), 2) if app_pcts else None,
+        "main": round(sum(app_mains), 2) if app_mains else None,
+    }
     robot = groups.get("具身智能/机器人") or {}
     hardware = groups.get("AI硬件/算力") or {}
     copper = groups.get("关键金属/铜") or {}
+    huawei = groups.get("华为算力") or {}
     down_pcts = [g.get("pct") for g in (app, robot) if g.get("pct") is not None]
     down_mains = [g.get("main") for g in (app, robot) if g.get("main") is not None]
     downstream = {
         "name": "AI下游应用",
         "pct": round(sum(down_pcts) / len(down_pcts), 2) if down_pcts else None,
         "main": round(sum(down_mains), 2) if down_mains else None,
-        "members": ["AI应用/软件", "具身智能/机器人"],
-        "note": "软件与人形机器人同属 AI 下游应用 beta，不能只把机器人当成硬件制造。",
+        "members": ["网络安全", "信创", "软件开发", "AI应用", "具身智能/机器人"],
+        "note": "软件、网安、信创与人形机器人同属 AI 下游应用，不能收成一张软件卡；华为算力单独看，不并进光模块。",
+        "huawei_pct": huawei.get("pct"),
     }
     signals = []
     app_pct, hw_pct = app.get("pct"), hardware.get("pct")
@@ -1121,7 +1133,9 @@ def extract_plan(body: str, session: str) -> dict:
 def pick_baseline_plan(cache: dict, slot: str) -> dict:
     """Afternoon flashes check the midday plan; morning flashes check premarket."""
     plans = cache.get("plans") or {}
-    afternoon = slot in ("intraday3", "intraday4")
+    afternoon = str(slot or "") in (
+        "intraday3", "intraday4", "t1300", "t1330", "t1400", "t1430", "t1500",
+    )
     if afternoon and plans.get("midday"):
         row = dict(plans["midday"])
         row["baseline"] = "午盘下午计划"
@@ -1134,6 +1148,17 @@ def pick_baseline_plan(cache: dict, slot: str) -> dict:
         row = dict(plans["midday"])
         row["baseline"] = "午盘下午计划"
         return row
+    # Last resort: rebuild a thin plan from the last saved brief text.
+    if PREV_BRIEF.exists():
+        try:
+            prev = json.loads(PREV_BRIEF.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            prev = {}
+        body = str(prev.get("body") or prev.get("markdown") or "")
+        if body:
+            row = extract_plan(body, str(prev.get("session") or "premarket"))
+            row["baseline"] = "回读上一份简报"
+            return row
     return {}
 
 
@@ -1173,6 +1198,51 @@ def make_tape_snap(day: str, session: str, slot: str, indices: list[dict],
 def save_tape_snap(snap: dict) -> None:
     DATA.mkdir(parents=True, exist_ok=True)
     TAPE_SNAP.write_text(json.dumps(snap, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def load_halfday_snaps() -> dict:
+    if not HALFDAY_SNAP.exists():
+        return {}
+    try:
+        data = json.loads(HALFDAY_SNAP.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _slim_halfday_boards(today: dict) -> dict:
+    out = {}
+    for row in (today.get("industries") or []) + (today.get("concepts") or []):
+        name = row.get("name")
+        if name:
+            out[name] = {"pct": row.get("pct"), "main": row.get("main")}
+    return out
+
+
+def save_halfday_snap(day: str, session: str, today: dict) -> dict:
+    """Keep AM and full-day board moves so premarket/midday can be scored on the right window."""
+    data = load_halfday_snaps()
+    slot = "am" if session == "midday" else ("day" if session in ("postmarket", "evening") else "")
+    if not day or not slot:
+        return data
+    row = data.setdefault(day, {})
+    row[slot] = {
+        "boards": _slim_halfday_boards(today),
+        "indices": today.get("indices") or [],
+    }
+    am = ((row.get("am") or {}).get("boards") or {})
+    full = ((row.get("day") or {}).get("boards") or {})
+    if am and full:
+        pm = {}
+        for name, drow in full.items():
+            d = drow.get("pct")
+            a = (am.get(name) or {}).get("pct")
+            if d is None or a is None:
+                continue
+            pm[name] = {"pct": round(((1 + float(d) / 100) / (1 + float(a) / 100) - 1) * 100, 2)}
+        row["pm"] = {"boards": pm}
+    HALFDAY_SNAP.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    return data
 
 
 def _extract_scenario(body: str) -> str:
@@ -1269,7 +1339,9 @@ def save_weekly_plan(board_date: str, body: str) -> None:
     existing = load_weekly_plan(board_date)
     if existing:
         return  # keep the first plan of the week
-    m = re.search(r"(?ms)^##\s*10[^\n]*\n(.*?)(?=^##\s|\Z)", body)
+    m = re.search(r"(?ms)^##\s*(?:09|10)[^\n]*周度[^\n]*\n(.*?)(?=^##\s|\Z)", body)
+    if not m:
+        m = re.search(r"(?ms)^##\s*10[^\n]*\n(.*?)(?=^##\s|\Z)", body)
     if not m:
         return
     plan = {"week": wk, "board_date": board_date, "section": m.group(1).strip()[:2500]}
@@ -1315,6 +1387,7 @@ def save_prev_brief(title_date: str, body: str, session: str = "premarket", boar
         "date": title_date,
         "session": session,
         "board_date": board_date,
+        "body": body[:12000],
         "call": (_extract_section(body, ("一句话结论",))
                  or _extract_section(body, ("今日推演", "今日定调"))),
         "mainline": _extract_section(body, ("主线博弈", "昨日主线", "主线")),
@@ -1436,6 +1509,9 @@ def sanitize_stock_names(body: str, context: dict) -> str:
             part.startswith(("## 05", "## 06", "## 07"))
             or "低吸布局" in part[:24] or "主线博弈" in part[:24] or "理想持仓" in part[:24]
             or "消费低吸个股池" in part[:24]
+            or "低吸机会卡" in part[:24]
+            or "深度阅读" in part[:24]
+            or "政策窗口" in part[:24]
         )
         if is_lowbuy:
             cleaned.append(part)
@@ -1763,7 +1839,7 @@ def build(options: dict | None = None) -> dict:
                 pullback = (r.get("main20") or 0) > 0 and (r.get("pct5") or 0) <= 6
                 reversal = ((r.get("main") or 0) >= 10 and (r.get("pct5") or 0) <= 12
                             and _confirmed_reversal(r))
-                if decision.is_growth_board(nm) and def_flow.get("growth_gate"):
+                if decision.growth_gate_blocks(nm) and def_flow.get("growth_gate"):
                     continue
                 if pullback or reversal:
                     score = (r.get("main20") or 0) + (r.get("main") or 0) * 2
@@ -1775,22 +1851,11 @@ def build(options: dict | None = None) -> dict:
                     break
                 if nm and nm not in board_names:
                     board_names.append(nm)
-            lowbuy_etfs = sources.fetch_lowbuy_etfs(board_names)
-            board_index = {r.get("name"): r for r in industries + clean_concepts}
-            for nm, info in lowbuy_etfs.items():
-                row = board_index.get(nm) or {}
-                info["_board"] = {
-                    "name": nm,
-                    "main20": row.get("main20"),
-                    "main": row.get("main"),
-                    "main5": row.get("main5"),
-                    "pct": row.get("pct"),
-                    "pct5": row.get("pct5"),
-                    "tier": "主线候选" if row.get("pct", 0) > 1.2 else "观察",
-                    "single_leader_risk": bool(single_leader_warning(industries + clean_concepts, nm)),
-                }
+            # ETF price anchors are no longer fetched: they wasted tokens and
+            # pushed the brief into fake precision. Keep board names only.
+            lowbuy_etfs = {}
         except Exception as exc:  # noqa: BLE001
-            errors.append(f"lowbuy_etfs: {exc}")
+            errors.append(f"lowbuy_pool: {exc}")
 
         try:
             prelim = [r for r in industries + focus + consumers
@@ -2022,14 +2087,18 @@ def build(options: dict | None = None) -> dict:
     if session == "premarket" and brief_time.hour >= 18:
         title_date = (brief_time + timedelta(days=1)).strftime("%Y-%m-%d")
 
-    # Retrospective engine: score earlier briefs against this closed session and feed
-    # the results + historical hit rates + lessons into the analyst prompts. Only
-    # full-day snapshots are scored; midday/intraday data is half-day and would
-    # corrupt the evaluation.
+    try:
+        save_halfday_snap(title_date or snapshot_date, session, today)
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"halfday snap: {exc}")
+    # Score premarket against this morning, midday against this afternoon.
     retro_ctx: dict = {}
     try:
-        allow_eval = session not in ("midday", "intraday")
-        retro_ctx = retro.build_retro(DATA, snapshot_date, today, history, evaluate=allow_eval)
+        allow_eval = session not in ("intraday",)
+        retro_ctx = retro.build_retro(
+            DATA, snapshot_date, today, history, evaluate=allow_eval,
+            session=session, halfday=load_halfday_snaps(), title_date=title_date,
+        )
     except Exception as exc:  # noqa: BLE001
         errors.append(f"retro: {exc}")
     context = {
@@ -2061,7 +2130,13 @@ def build(options: dict | None = None) -> dict:
         "technicals": technicals,
         "flow_signals": flow_signals,
         "lowbuy_stocks": lowbuy_stocks,
-        "lowbuy_etfs": lowbuy_etfs,
+        "lowbuy_etfs": {},
+        "lowbuy_queue": lowbuy_queue.seed_from_context({
+            "industries": industries,
+            "focus_concepts": focus,
+            "consumer_boards": consumers,
+            "lowbuy_candidates": [],
+        }, lowbuy_queue.load_queue(DATA)),
         "consumer_stocks": consumer_stocks,
         "mainline_stocks": mainline_stocks,
         "stock_techs": stock_techs,
@@ -2080,6 +2155,7 @@ def build(options: dict | None = None) -> dict:
         "lead_radar": radar,
         "theme_linkage": linkage,
         "tariff_radar": tariff,
+        "policy_watch": policy_watch.build_policy_watch(tagged),
         "single_leader_warnings": [w for w in (
             single_leader_warning(industries + clean_concepts, r["name"])
             for r in (mainline_rank + commodities + consumers)
@@ -2091,12 +2167,21 @@ def build(options: dict | None = None) -> dict:
         "portfolio_actions": portfolio.action_lines(port_state, session) if port_state else [],
         "retro": retro_ctx,
         "errors": errors,
+    }
+    context["lowbuy_candidates"] = llm._lowbuy_candidates(
+        (context.get("industries") or []) + (context.get("focus_concepts") or [])
+        + (context.get("all_concepts") or []) + (context.get("consumer_boards") or []),
+        regime=context.get("market_regime"),
+    )
+    context["lowbuy_queue"] = lowbuy_queue.seed_from_context(context, lowbuy_queue.load_queue(DATA))
+    context["lowbuy_research"] = lowbuy_research.build_lowbuy_research(context, DATA)
+    context.update({
         "history_days": len(history),
         "morning_plan": pick_baseline_plan(cache, slot) if session == "intraday" else {},
         "last_tape": last_tape if session == "intraday" else {},
         "cache_hit": bool(reuse),
         "news_hours": hours,
-    }
+    })
 
     mode = options.get("mode") or "auto"
     use_llm = bool(cfg["api_key"]) and not options.get("no_llm")
@@ -2120,15 +2205,20 @@ def build(options: dict | None = None) -> dict:
         # reorder/normalize sections or overwrite last_brief / predictions with it.
         body = llm.reorder_sections(body)
         body = llm.inject_data_quality(body, context)
+        if session in ("evening", "postmarket"):
+            body = llm.enforce_evening_review(body)
     body = llm.inject_volume_tracker(body, context)
+    if session != "intraday":
+        body = llm.inject_policy_watch(body, context)
+        body = llm.inject_lowbuy_research(body, context)
     # Protect **利好**/**利空** markers (they drive red/green coloring) before capping bold spans.
     body = re.sub(r"\*\*(利好|利空)\*\*", r"__SENT_\1__", body)
     body = llm.limit_bold(body, max_bold=40)
     body = body.replace("__SENT_利好__", "**利好**").replace("__SENT_利空__", "**利空**")
-    # Deterministic portfolio continuation: replace 07 and align 01 actions with the
-    # ledger so the reader can follow the same account across sessions.
-    if session != "intraday" and port_state:
-        body = portfolio.apply_to_report(body, port_state, session, snapshot_date)
+    if session != "intraday":
+        body = llm.drop_ideal_and_renumber(body)
+    if session in ("evening", "postmarket"):
+        body = llm.enforce_evening_review(body)
     report = body + "\n"
     tape = make_tape_snap(day, session, slot, indices, industries, market)
     try:
@@ -2145,6 +2235,10 @@ def build(options: dict | None = None) -> dict:
             errors.append(f"portfolio save: {exc}")
     if session != "intraday":
         save_prev_brief(title_date, body, session, board_date=snapshot_date)
+        try:
+            lowbuy_queue.update_queue(DATA, context, body)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"lowbuy queue: {exc}")
         # First brief of the ISO week saves the 10 周度布局 so later days inherit the plan.
         try:
             save_weekly_plan(snapshot_date, body)

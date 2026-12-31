@@ -264,37 +264,51 @@ HIGH_BETA_GROWTH_KEYS = (
     "半导体", "芯片", "光模块", "光通信", "CPO", "通信", "PCB", "消费电子", "算力", "液冷",
     "服务器", "存储", "机器人", "人形机器人", "自动化设备", "元器件", "元件", "电子",
     "软件", "计算机", "人工智能", "AI", "传媒", "游戏", "军工", "航天", "创新药",
-    "新能源", "电池", "光伏",
+    "新能源", "电池", "光伏", "网络安全", "信创", "华为算力",
+)
+# Hardware rotation is gated separately from domestic software / Huawei compute.
+HARDWARE_GROWTH_KEYS = (
+    "半导体", "芯片", "光模块", "光通信", "CPO", "通信", "PCB", "消费电子", "液冷",
+    "服务器", "存储", "机器人", "人形机器人", "自动化设备", "元器件", "元件",
+    "电池", "光伏", "新能源",
+)
+DOMESTIC_CHAIN_KEYS = (
+    "网络安全", "信息安全", "信创", "国产软件", "华为算力", "昇腾",
+    "软件开发", "IT服务", "软件", "AI应用", "计算机",
 )
 
-# Theme groups used to read capital rotation. Software and humanoid robots are both
-# downstream AI applications; hardware/CPO is the upstream capex chain.
+# Theme groups used to read capital rotation. Keep software / cyber / Huawei compute
+# as separate groups so a software average cannot hide the actual leader.
 THEME_GROUPS: dict[str, tuple[str, ...]] = {
-    "AI应用/软件": (
-        "软件开发", "IT服务", "AI应用", "人工智能", "AIGC", "国产软件", "信创",
-        "网络安全", "传媒", "游戏", "软件", "云计算", "数据要素",
-    ),
+    "网络安全": ("网络安全", "信息安全", "网安"),
+    "信创": ("信创", "国产软件"),
+    "华为算力": ("华为算力", "昇腾"),
+    "软件开发": ("软件开发", "IT服务", "软件"),
+    "AI应用": ("AI应用", "人工智能", "AIGC", "数据要素", "云计算", "大模型"),
+    "传媒游戏": ("传媒", "游戏", "影视", "短剧"),
     "具身智能/机器人": (
         "人形机器人", "机器人执行器", "减速器", "丝杠", "灵巧手", "伺服",
         "自动化设备", "电机", "机器人",
     ),
     "AI硬件/算力": (
-        "光模块", "CPO", "光通信", "算力", "服务器", "存储", "HBM", "液冷",
-        "PCB", "通信设备", "半导体",
+        "光模块", "CPO", "光通信", "东数西算", "服务器", "存储", "HBM", "液冷",
+        "PCB", "通信设备", "半导体", "AI算力芯片",
     ),
     "关键金属/铜": (
         "工业金属", "铜概念", "小金属", "稀土", "有色", "铜",
     ),
 }
-AI_DOWNSTREAM_GROUPS = ("AI应用/软件", "具身智能/机器人")
+AI_DOWNSTREAM_GROUPS = ("网络安全", "信创", "软件开发", "AI应用", "具身智能/机器人")
+THEME_MATCH_ORDER = (
+    "网络安全", "信创", "华为算力", "软件开发", "AI应用", "传媒游戏",
+    "具身智能/机器人", "AI硬件/算力", "关键金属/铜",
+)
 
 
 def theme_group_of(name: str) -> str:
     """Return the first matching theme group, preferring more specific keys."""
     text = name or ""
-    # Hardware keys such as 通信设备 must win over the shorter 软件/铜 matches.
-    order = ("AI硬件/算力", "具身智能/机器人", "AI应用/软件", "关键金属/铜")
-    for group in order:
+    for group in THEME_MATCH_ORDER:
         if any(k in text for k in THEME_GROUPS[group]):
             return group
     return ""
@@ -306,6 +320,22 @@ def is_defensive_board(name: str) -> bool:
 
 def is_growth_board(name: str) -> bool:
     return any(k in (name or "") for k in HIGH_BETA_GROWTH_KEYS)
+
+
+def is_domestic_chain(name: str) -> bool:
+    return any(k in (name or "") for k in DOMESTIC_CHAIN_KEYS)
+
+
+def is_hardware_growth(name: str) -> bool:
+    text = name or ""
+    if is_domestic_chain(text):
+        return False
+    return any(k in text for k in HARDWARE_GROWTH_KEYS)
+
+
+def growth_gate_blocks(name: str) -> bool:
+    """Defensive rotation blocks overseas/hardware growth, not cyber/Xinchuang/Huawei."""
+    return is_hardware_growth(name)
 
 
 def aggregate_defensive_anchors(etf_rows: dict[str, dict]) -> list[dict]:

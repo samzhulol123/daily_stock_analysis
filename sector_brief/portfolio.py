@@ -786,11 +786,8 @@ def _portfolio_section(state: dict, session: str, date: str = "") -> str:
 
 
 def apply_to_report(body: str, state: dict, session: str, date: str = "") -> str:
-    """Replace 07 with the deterministic ledger and align 01 actions with it.
-
-    The LLM's prose in 01/05/06 is still kept; only 07 and the 操作清单 bullets are
-    overwritten so the reader can follow the model portfolio without contradictions.
-    """
+    """No-op: the brief no longer publishes the paper ledger or overwrites 01."""
+    return body
     if not body:
         return body
     section = _portfolio_section(state, session, date)
@@ -801,6 +798,9 @@ def apply_to_report(body: str, state: dict, session: str, date: str = "") -> str
             body = body.rstrip()[: -len(footer.strip())].rstrip() + "\n\n" + section + "\n\n" + footer.strip() + "\n"
         else:
             body = body.rstrip() + "\n\n" + section + "\n"
+    # Evening/postmarket is a review, not a next-day action list.
+    if session in ("evening", "postmarket"):
+        return body
     acts = action_lines(state, session, date)
     block = "\n".join(f"- {x}" for x in acts)
     # Replace existing 操作清单 block inside 01 if present.

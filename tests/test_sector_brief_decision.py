@@ -195,6 +195,9 @@ def test_retro_structured_fallback_and_multi_horizon():
             {"name": "半导体", "eligible": True, "pct": 2.0, "main": 10,
              "main5": 5, "main20": 8, "up": 30, "total": 50, "kind": "大科技子分支"},
         ],
+        "lowbuy_queue": [
+            {"board": "光模块", "status": "可触发", "hold": "5~10个交易日", "pct": 1.0, "main": 3, "main5": 2, "main20": 4},
+        ],
         "lowbuy_etfs": {
             "光模块": {"code": "sh515880", "name": "通信ETF", "close": 1.0, "ma5": 0.99,
                        "ma20": 0.95, "high20": 1.02, "low20": 0.90, "pct": 1.0, "ret5": 2.0},

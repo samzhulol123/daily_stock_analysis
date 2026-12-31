@@ -108,7 +108,9 @@ def _parse_lowbuy(section: str) -> list[dict]:
             etf = em.group(0).lower()
         dm = re.search(r"决策\s*[:：]\s*(加仓|观望|减仓)", meta)
         decision = dm.group(1) if dm else ""
-        rows.append({"board": name, "etf": etf, "decision": decision,
+        hm = re.search(r"持有周期\s*[:：]\s*([^｜|]+)", meta)
+        hold = hm.group(1).strip() if hm else ""
+        rows.append({"board": name, "etf": etf, "decision": decision, "hold": hold,
                      "lb_type": meta.split("｜")[0].replace("类型：", "").replace("类型:", "").strip()})
     return rows
 
@@ -210,27 +212,30 @@ def _structured_mainline(ctx: dict) -> list[dict]:
 
 
 def _structured_lowbuy(ctx: dict) -> list[dict]:
-    """Fallback structured calls from lowbuy_etfs when 06 markdown has no cards."""
+    """Fallback structured calls from the low-buy queue when 06 markdown has no cards."""
     flow = ctx.get("defensive_flow") or {}
     regime = ctx.get("market_regime") or {}
     rows = []
-    for board, info in (ctx.get("lowbuy_etfs") or {}).items():
-        if not board or not isinstance(info, dict):
+    source = list(ctx.get("lowbuy_queue") or []) or list(ctx.get("lowbuy_candidates") or [])
+    if not source:
+        source = [{"board": name, **(info or {})} for name, info in (ctx.get("lowbuy_etfs") or {}).items()]
+    for info in source:
+        board = str((info or {}).get("board") or (info or {}).get("name") or "")
+        if not board or _decision.is_defensive_board(board):
             continue
-        if _decision.is_defensive_board(board) or _decision.is_defensive_board(str(info.get("name") or "")):
-            continue
-        if flow.get("growth_gate") and _decision.is_growth_board(board):
+        if flow.get("growth_gate") and _decision.growth_gate_blocks(board):
             continue
         res = _decision.resolve_decision(
-            pct=info.get("pct"), close=info.get("close"), ma5=info.get("ma5"),
-            ma20=info.get("ma20"), high20=info.get("high20"), low20=info.get("low20"),
+            pct=info.get("pct"), main=info.get("main"), main5=info.get("main5"),
+            main20=info.get("main20"),
             hot_regime=bool(regime.get("hot")), washed_out=bool(regime.get("washed_out")),
             lowbuy=True,
         )
-        rows.append({"board": board, "etf": str(info.get("code") or "").lower(),
-                     "lb_type": str(res.get("entry_type") or "回踩承接"),
-                     "decision": res.get("decision")})
-        if len(rows) >= 2:
+        rows.append({"board": board, "etf": "",
+                     "lb_type": str(info.get("status") or res.get("entry_type") or "回踩承接"),
+                     "decision": res.get("decision"),
+                     "hold": info.get("hold") or ""})
+        if len(rows) >= 3:
             break
     return rows
 
@@ -430,9 +435,19 @@ def _benchmark(snapshot: dict) -> dict:
     return out
 
 
+def _halfday_board_map(halfday: dict, day: str, window: str) -> dict:
+    boards = (((halfday or {}).get(day) or {}).get(window) or {}).get("boards") or {}
+    out = {}
+    for name, row in boards.items():
+        if isinstance(row, dict):
+            out[name] = {"name": name, "pct": row.get("pct"), "main": row.get("main")}
+    return out
+
+
 def evaluate_pending(data_dir: Path, snapshot_date: str, today: dict, history: list[dict],
-                     evaluate: bool = True) -> list[dict]:
-    """Score any un-evaluated predictions against the earliest closed session after them."""
+                     evaluate: bool = True, session: str = "", halfday: dict | None = None,
+                     title_date: str = "") -> list[dict]:
+    """Score premarket calls on that day's morning tape, midday calls on the afternoon tape."""
     if not evaluate:
         return []
     preds = _load(data_dir, PREDICTIONS_FILE, [])
@@ -440,23 +455,59 @@ def evaluate_pending(data_dir: Path, snapshot_date: str, today: dict, history: l
     done = {r.get("id") for r in log if r.get("id")}
     snaps: list[dict] = [h for h in history if h.get("date")] + [today]
     snaps = [s for s in snaps if s.get("date")]
+    halfday = halfday or {}
     new_records = []
     for pred in preds:
         pid = pred.get("id")
         pdate = str(pred.get("board_date") or "")
-        if not pid or pid in done or not pdate or pdate >= snapshot_date:
+        psess = str(pred.get("session") or "")
+        ptitle = str(pred.get("date") or "")
+        if not pid or pid in done:
             continue
-        later = sorted((s for s in snaps if str(s.get("date")) > pdate), key=lambda s: str(s.get("date")))
-        if not later:
-            continue
-        snap = later[0]
-        eval_date = str(snap.get("date"))
-        if eval_date > snapshot_date:
-            continue
+        window = "next_session"
+        eval_date = ""
         board_map = {}
-        for r in (snap.get("industries") or []) + (snap.get("concepts") or []):
-            if r.get("name"):
-                board_map[r["name"]] = r
+        snap = today
+        later = []
+        if session and psess in ("premarket", "midday") and ptitle:
+            # Half-day windows: premarket -> AM, midday -> PM. Do not use next-day close.
+            if psess == "premarket" and session == "midday" and ptitle == (title_date or snapshot_date):
+                window = "am"
+                eval_date = ptitle
+                board_map = _halfday_board_map(halfday, ptitle, "am")
+                if not board_map:
+                    for r in (today.get("industries") or []) + (today.get("concepts") or []):
+                        if r.get("name"):
+                            board_map[r["name"]] = r
+            elif psess == "premarket" and session in ("postmarket", "evening") and ptitle == (title_date or snapshot_date):
+                window = "am"
+                eval_date = ptitle
+                board_map = _halfday_board_map(halfday, ptitle, "am")
+            elif psess == "midday" and session in ("postmarket", "evening") and ptitle == (title_date or snapshot_date):
+                window = "pm"
+                eval_date = ptitle
+                board_map = _halfday_board_map(halfday, ptitle, "pm")
+            elif psess == "midday" and session == "premarket":
+                window = "pm"
+                eval_date = ptitle
+                board_map = _halfday_board_map(halfday, ptitle, "pm")
+            else:
+                continue
+            if not board_map or not eval_date:
+                continue
+        else:
+            if not pdate or pdate >= snapshot_date:
+                continue
+            later = sorted((s for s in snaps if str(s.get("date")) > pdate), key=lambda s: str(s.get("date")))
+            if not later:
+                continue
+            snap = later[0]
+            eval_date = str(snap.get("date"))
+            if eval_date > snapshot_date:
+                continue
+            for r in (snap.get("industries") or []) + (snap.get("concepts") or []):
+                if r.get("name"):
+                    board_map[r["name"]] = r
         ml_out = []
         for m in pred.get("mainline") or []:
             row = board_map.get(m.get("board"))
@@ -469,10 +520,12 @@ def evaluate_pending(data_dir: Path, snapshot_date: str, today: dict, history: l
         lb_out = []
         for lb in pred.get("lowbuy") or []:
             row = board_map.get(lb.get("board"))
-            etf_px = _kline_pct(lb.get("etf"), eval_date) if lb.get("etf") else None
+            etf_px = _kline_pct(lb.get("etf"), eval_date) if lb.get("etf") and window == "next_session" else None
             row_out = {
                 "board": lb.get("board"), "etf": lb.get("etf"),
                 "decision": lb.get("decision"),
+                "hold": lb.get("hold") or "",
+                "window": window,
                 "board_pct": round(float(row.get("pct")), 2) if row and row.get("pct") is not None else None,
                 "etf_pct": etf_px.get("pct") if etf_px else None,
                 "etf_pct_3d": etf_px.get("pct_3d") if etf_px else None,
@@ -503,7 +556,8 @@ def evaluate_pending(data_dir: Path, snapshot_date: str, today: dict, history: l
             "session": pred.get("session"),
             "board_date": pdate,
             "eval_date": eval_date,
-            "gap_days": len(later) - 1,
+            "window": window,
+            "gap_days": max(len(later) - 1, 0),
             "one_liner": pred.get("one_liner"),
             "mainline": ml_out,
             "lowbuy": lb_out,
@@ -663,7 +717,10 @@ def compute_stats(log: list[dict], window: int = 24) -> dict:
             elif k == "观望" and pct <= 1:
                 item["wins"] += 1
         for lb in rec.get("lowbuy") or []:
-            pct = lb.get("etf_pct") if lb.get("etf_pct") is not None else lb.get("board_pct")
+            if lb.get("window") in ("am", "pm"):
+                pct = lb.get("board_pct")
+            else:
+                pct = lb.get("etf_pct") if lb.get("etf_pct") is not None else lb.get("board_pct")
             if pct is not None:
                 lb_pcts.append(pct)
                 dk = str(lb.get("decision") or "其他") or "其他"
@@ -805,9 +862,13 @@ def save_lesson(data_dir: Path, eval_date: str, lesson: str) -> None:
 
 
 def build_retro(data_dir: Path, snapshot_date: str, today: dict, history: list[dict],
-                evaluate: bool = True) -> dict:
+                evaluate: bool = True, session: str = "", halfday: dict | None = None,
+                title_date: str = "") -> dict:
     """Evaluate pending predictions and return the compact context block for the LLM."""
-    new_records = evaluate_pending(data_dir, snapshot_date, today, history, evaluate=evaluate)
+    new_records = evaluate_pending(
+        data_dir, snapshot_date, today, history, evaluate=evaluate,
+        session=session, halfday=halfday, title_date=title_date,
+    )
     log = _load(data_dir, RETRO_LOG_FILE, [])
     if log:
         log = refresh_holding_windows(log)

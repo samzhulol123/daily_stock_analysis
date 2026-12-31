@@ -13,7 +13,10 @@ if str(ROOT / "sector_brief") not in sys.path:
 
 import build  # noqa: E402
 import decision  # noqa: E402
+import llm  # noqa: E402
+import lowbuy_research  # noqa: E402
 import market_volume  # noqa: E402
+import policy_watch  # noqa: E402
 import send_email  # noqa: E402
 import slot_runner  # noqa: E402
 import sources  # noqa: E402
@@ -88,9 +91,16 @@ def test_volume_html_card_renders_numbers():
 
 
 def test_theme_groups_link_software_and_robots():
-    assert decision.theme_group_of("软件开发") == "AI应用/软件"
+    assert decision.theme_group_of("软件开发") == "软件开发"
+    assert decision.theme_group_of("网络安全") == "网络安全"
+    assert decision.theme_group_of("信创") == "信创"
+    assert decision.theme_group_of("国产软件") == "信创"
+    assert decision.theme_group_of("华为算力") == "华为算力"
     assert decision.theme_group_of("人形机器人") == "具身智能/机器人"
     assert decision.theme_group_of("共封装光模块(CPO）") == "AI硬件/算力"
+    assert decision.growth_gate_blocks("半导体")
+    assert not decision.growth_gate_blocks("网络安全")
+    assert not decision.growth_gate_blocks("华为算力")
     industries = [
         {"name": "软件开发", "pct": 4.2, "main": 12, "up": 40, "total": 50},
         {"name": "IT服务", "pct": 3.1, "main": 6, "up": 20, "total": 30},
@@ -198,3 +208,124 @@ def test_slot_clock_windows_and_midnight_catchup():
     assert slot_runner.resolve_auto(
         monday_premarket, {"2027-01-01": ["evening"]}, trading=True,
         last_trading_day="2027-01-01")["slot"] == "premarket"
+
+
+def test_lowbuy_research_matches_news_and_labels_small_sample():
+    news = [
+        {"time": "10:00", "source": "test", "text": "九华旅游签订景区合作订单", "url": "https://example.com/a"},
+        {"time": "11:00", "source": "test", "text": "无关宏观数据公布"},
+    ]
+    ctx = {
+        "news": news,
+        "lowbuy_stocks": {"旅游及景区": [{"code": "603199", "name": "九华旅游", "close": 37.0, "pct": 0.4}]},
+        "consumer_stocks": {},
+        "industries": [{"name": "旅游及景区", "pct": 0.4}],
+        "retro": {"stats": {"lowbuy_5d": {"n": 3, "win_rate": 33.3, "avg_pct": -0.8}}},
+    }
+    research = lowbuy_research.build_lowbuy_research(ctx)
+    card = research["cards"][0]
+    assert card["board"] == "旅游及景区"
+    assert card["news"]
+    assert "九华旅游" in card["stocks"][0]["news_summary"] or card["stocks"][0]["news"]
+    assert "样本不足" in card["win_rate_text"]
+    md = lowbuy_research.research_markdown(research)
+    assert "低吸机会卡" in md and "胜率" in md
+
+
+def test_policy_watch_marks_overnight_passage_as_done():
+    news = [{"time": "05:34", "source": "新浪", "text": "美国众议院通过芯片出口管制法案，并送交特朗普"}]
+    watch = policy_watch.build_policy_watch(news, as_of=datetime(2026, 12, 22, 8, 45, tzinfo=CST))
+    row = next(x for x in watch["windows"] if x["id"] == "export_control_modernization")
+    assert row["status"] == "已落地"
+    assert "不得再写成待表决" in row["action"]
+
+
+def test_evening_review_strips_next_day_forecast():
+    raw = (
+        "# A股晚间简报\n\n## 01 今日推演\n"
+        "**今日推演**\n"
+        "- 基准情景（约55%）：明日低开\n"
+        "- 乐观情景（约20%）：明日修复\n"
+        "**操作清单**\n"
+        "- 明天开盘买软件\n"
+        "**全局风险**\n"
+        "- 量能不足\n"
+    )
+    out = llm.enforce_evening_review(raw)
+    assert "## 01 今日复盘" in out
+    assert "基准情景" not in out
+    assert "明天开盘买软件" not in out
+    assert "收盘记录" in out
+    assert "量能不足" in out
+
+
+def test_drop_ideal_holdings_and_renumber():
+    raw = (
+        "# brief\n\n## 06 低吸布局\n- x\n\n"
+        "## 07 理想持仓\n- 现金 100%\n\n"
+        "## 08 大宗与资源\n- 铜\n\n"
+        "## 09 趋势主线\n- 消费\n\n"
+        "## 10 周度布局\n- 本周不碰\n"
+    )
+    out = llm.drop_ideal_and_renumber(raw)
+    assert "理想持仓" not in out
+    assert "## 07 大宗" in out
+    assert "## 08 趋势主线" in out
+    assert "## 09 周度布局" in out
+
+
+def test_lowbuy_prompt_is_qualitative_not_etf_priced():
+    assert "不要用 ETF 做价格锚" in llm.SYSTEM_PROMPT
+    assert "禁止预测具体买卖点位" in llm.SYSTEM_PROMPT
+    assert "用可交易的 ETF 做锚" not in llm.SYSTEM_PROMPT
+    assert "理想持仓" not in llm.SYSTEM_PROMPT.split("## 06")[1][:800]
+
+
+def test_lowbuy_queue_keeps_cyber_after_surge():
+    import lowbuy_queue
+    prev = [{"board": "网络安全", "status": "等次日确认", "hold": "1~3个交易日或不做"}]
+    ctx = {
+        "industries": [],
+        "focus_concepts": [
+            {"name": "网络安全", "pct": 4.8, "pct5": 6.0, "main": 20, "main5": 12, "main20": -10},
+            {"name": "软件开发", "pct": 2.1, "pct5": 3.0, "main": 15, "main5": 8, "main20": -5},
+        ],
+        "consumer_boards": [],
+        "lowbuy_candidates": [],
+    }
+    rows = lowbuy_queue.seed_from_context(ctx, prev)
+    names = {r["board"]: r["status"] for r in rows}
+    assert names["网络安全"] == "等回踩"
+
+
+def test_premarket_scored_on_morning_window():
+    import tempfile
+    import retro
+
+    tmp = Path(tempfile.mkdtemp(prefix="sb_half_"))
+    retro.save_prediction(
+        tmp, "2026-12-31", "premarket", "2026-12-30",
+        "# brief\n\n## 05 主线博弈\n### 网络安全（决策：观望）\n",
+        {"mainline_rank": [], "market_regime": {}, "defensive_flow": {}},
+    )
+    today = {
+        "date": "2026-12-31",
+        "industries": [],
+        "concepts": [{"name": "网络安全", "pct": 6.65, "main": 20}],
+        "indices": [],
+    }
+    halfday = {"2026-12-31": {"am": {"boards": {"网络安全": {"pct": 6.65, "main": 20}}}}}
+    recs = retro.evaluate_pending(
+        tmp, "2026-12-31", today, [], evaluate=True,
+        session="midday", halfday=halfday, title_date="2026-12-31",
+    )
+    assert len(recs) == 1
+    assert recs[0]["window"] == "am"
+    assert recs[0]["mainline"][0]["pct"] == 6.65
+
+
+def test_inject_lowbuy_research_does_not_duplicate_cards():
+    body = "# t\n\n## 06 低吸布局\n- 网络安全\n"
+    out = llm.inject_lowbuy_research(body, {"lowbuy_research": {"cards": [{"board": "网络安全"}]}})
+    assert out == body
+    assert "低吸机会卡" not in out

@@ -870,6 +870,12 @@ def _lowbuy_cards(lines: list[str]) -> str:
                     fg, bg, bar = "#047857", "#d1fae5", "#059669"
             elif "持仓" in label or "已持有" in label or "应对" in label:
                 fg, bg, bar = "#b91c1c", "#fff7ed", "#f97316"
+            elif "新闻" in label:
+                fg, bg, bar = "#1e3a8a", "#eff6ff", "#3b82f6"
+            elif "情景" in label:
+                fg, bg, bar = "#6d28d9", "#f5f3ff", "#7c3aed"
+            elif "胜率" in label:
+                fg, bg, bar = "#9a3412", "#fff7ed", "#ea580c"
             elif "逻辑" in label:
                 fg, bg, bar = "#6d28d9", "#f5f3ff", "#7c3aed"
             elif "位置" in label:
@@ -1413,7 +1419,7 @@ def _flash_section(lines: list[str]) -> str:
             if rest:
                 cur_items.append(rest)
             # use a synthetic header only when the label is a known block name
-            if any(k in head for k in ("一句话", "对照", "盘面", "领先", "新消息", "国家队", "改计划", "观察", "接下来", "结论", "变化", "组合", "今日动作")):
+            if any(k in head for k in ("状态", "这半小时", "一句话", "对照", "计划对照", "量能", "盘面", "领先", "新消息", "国家队", "改计划", "观察", "接下来", "下一观察", "结论", "变化", "组合", "今日动作")):
                 cur_head = head
             elif rest:
                 cur_items = [head + "：" + rest]
@@ -1422,9 +1428,11 @@ def _flash_section(lines: list[str]) -> str:
     if cur_head or cur_items:
         blocks.append((cur_head, cur_items))
 
-    colors = {"一句话": "#dc2626", "对照": "#7c3aed", "盘面": "#0e7490", "领先": "#d97706",
+    colors = {"状态": "#7c3aed", "这半小时": "#b91c1c", "一句话": "#dc2626", "对照": "#7c3aed",
+              "计划对照": "#7c3aed", "量能": "#0f766e", "盘面": "#0e7490", "领先": "#d97706",
               "新消息": "#d97706", "国家队": "#0d9488", "改计划": "#7c3aed",
-              "观察": "#059669", "接下来": "#059669", "组合": "#0f766e", "今日动作": "#b91c1c"}
+              "观察": "#059669", "接下来": "#059669", "下一观察": "#059669",
+              "组合": "#0f766e", "今日动作": "#b91c1c"}
     out = []
     for head, items in blocks:
         bar = "#94a3b8"
@@ -1931,19 +1939,16 @@ def build_html(markdown: str, date: str = "", board_date: str = "", session_cn: 
                     kept.append(cur_sub)
                     kept.extend(cur_items)
             legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
-                      '只放"还能买/等触发"的方向（决策只能加仓或观望）；已跌破20日线或触发失效的板块见 07 理想持仓的失效清单。</div>')
+                      '只放还能买、等回踩或等确认的方向。已大涨的写后续回踩，不写买卖点位。</div>')
             warn = ('<div style="margin:6px 0 8px;padding:8px 11px;border-left:3px solid #dc2626;background:#fef2f2;border-radius:6px">'
-                    '<div style="font-size:12px;font-weight:700;color:#b91c1c;margin-bottom:3px">已触发失效：以下方向已不是低吸，见 07 理想持仓</div>'
+                    '<div style="font-size:12px;font-weight:700;color:#b91c1c;margin-bottom:3px">已触发失效：以下方向已不是低吸</div>'
                     + "".join(f'<div style="font-size:12.5px;color:#7f1d1d;line-height:1.6">• {_inline(h.replace("**", "").strip())}</div>'
                               for h in reduce_heads)
                     + '</div>') if reduce_heads else ''
             raw_lines = [_strip_bullet(l) if not (l.startswith("__SUB__") or l.startswith("__FORECAST__")) else l for l in kept]
             return out + legend + warn + _lowbuy_cards(raw_lines)
         if title in ("理想持仓", "理想仓位", "理想持仓（模型跟单组合，连续账本）"):
-            legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
-                      '连续跟单组合：延续上期持仓，仅列今日真正需要执行的调仓、挂单、止损与持有清单。</div>')
-            raw_lines = [_strip_bullet(l) if not (l.startswith("__SUB__") or l.startswith("__FORECAST__")) else l for l in lines]
-            return out + legend + _portfolio_holdings(raw_lines)
+            return ""
         if "大宗" in title or title in ("资源与大宗", "大宗资源"):
             legend = ('<div style="font-size:11.5px;color:#64748b;margin:-2px 0 8px">'
                       '石油/黄金/锂电资源等大宗与资源：只看位置与资金，不与科技主线抢位置；每行末尾给"能不能跟"。</div>')
